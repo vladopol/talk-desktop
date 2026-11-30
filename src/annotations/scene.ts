@@ -464,15 +464,9 @@ function isDark(color: string) {
  * @param width - Frame width in pixels
  * @param height - Frame height in pixels
  * @param now - performance.now()
- * @param options - What to leave out
- * @param options.finishedShapesOnly - Leave out shapes still being dragged: in the video they
- *   would lag behind the drawer's own copy and show twice
  */
-export function paintScene(ctx: Context2D, scene: Scene, width: number, height: number, now: number, options: { finishedShapesOnly?: boolean } = {}) {
+export function paintScene(ctx: Context2D, scene: Scene, width: number, height: number, now: number) {
 	for (const entry of scene.entries.values()) {
-		if (options.finishedShapesOnly && !entry.done && !PATH_TOOLS.has(entry.stroke.k)) {
-			continue
-		}
 		paintStroke(ctx, entry, width, height, now)
 	}
 }

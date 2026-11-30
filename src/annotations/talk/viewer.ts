@@ -236,10 +236,11 @@ export class Viewer {
 	 * @param width - Thousandths of the frame height
 	 * @param x - 0…1
 	 * @param y - 0…1
+	 * @return The id of the stroke, or null when nothing is drawn
 	 */
-	begin(tool: AnTool, color: string, width: number, x: number, y: number) {
+	begin(tool: AnTool, color: string, width: number, x: number, y: number): number | null {
 		if (!this.subscribedTo || tool === 'text') {
-			return
+			return null
 		}
 		this.cancelStroke()
 		const point = [toCoord(x), toCoord(y)]
@@ -248,6 +249,7 @@ export class Viewer {
 		this.scene.value.put(this.me, stroke, false)
 		triggerRef(this.scene)
 		this.flushSoon()
+		return stroke.id
 	}
 
 	/**

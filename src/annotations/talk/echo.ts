@@ -186,3 +186,84 @@ function hexToRgb(color: string): [number, number, number] {
 function distance(a: [number, number, number], b: [number, number, number]) {
 	return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 }
+
+type Cover = { image: HTMLCanvasElement, x0: number, y0: number, x1: number, y1: number }
+
+/**
+ * While a shape is dragged, the video shows it a moment behind the pointer: one rectangle
+ * following the other. The area the shape has covered so far is painted over with how the video
+ * looked when the drag started, and the shape as it is now goes on top. Once the video shows the
+ * shape where it was let go, the cover goes and the video takes over.
+ */
+export class ShapeCovers {
+	private readonly covers = new Map<number, Cover>()
+
+	constructor(private readonly video: HTMLVideoElement) {}
+
+	/**
+	 * A shape starts being dragged: remember how the video looks now
+	 *
+	 * @param id - Its stroke id
+	 */
+	start(id: number) {
+		const { videoWidth, videoHeight } = this.video
+		if (!videoWidth || !videoHeight) {
+			return
+		}
+		const image = document.createElement('canvas')
+		image.width = videoWidth
+		image.height = videoHeight
+		try {
+			image.getContext('2d')!.drawImage(this.video, 0, 0)
+		} catch {
+			return
+		}
+		this.covers.set(id, { image, x0: 1, y0: 1, x1: 0, y1: 0 })
+	}
+
+	/**
+	 * Paint the cover of a shape, grown by where the shape is now
+	 *
+	 * @param ctx - Context of the layer, translated to the frame
+	 * @param entry - The own shape
+	 * @param width - Frame width on the screen
+	 * @param height - Frame height on the screen
+	 */
+	paint(ctx: CanvasRenderingContext2D, entry: SceneEntry, width: number, height: number) {
+		const cover = this.covers.get(entry.stroke.id)
+		if (!cover) {
+			return
+		}
+		const p = entry.stroke.p
+		for (let i = 0; i + 1 < p.length; i += 2) {
+			cover.x0 = Math.min(cover.x0, p[i]! / COORD_MAX)
+			cover.x1 = Math.max(cover.x1, p[i]! / COORD_MAX)
+			cover.y0 = Math.min(cover.y0, p[i + 1]! / COORD_MAX)
+			cover.y1 = Math.max(cover.y1, p[i + 1]! / COORD_MAX)
+		}
+		// The line and an arrowhead reach beyond the points
+		const lineWidth = entry.stroke.w / 1000 * height
+		const margin = Math.max(lineWidth * 4, height * 0.012) + lineWidth + 2
+		const left = Math.max(cover.x0 * width - margin, 0)
+		const top = Math.max(cover.y0 * height - margin, 0)
+		const right = Math.min(cover.x1 * width + margin, width)
+		const bottom = Math.min(cover.y1 * height + margin, height)
+		if (right <= left || bottom <= top) {
+			return
+		}
+		const sx = cover.image.width / width
+		const sy = cover.image.height / height
+		ctx.drawImage(cover.image, left * sx, top * sy, (right - left) * sx, (bottom - top) * sy, left, top, right - left, bottom - top)
+	}
+
+	/**
+	 * @param id - The shape the video shows now
+	 */
+	drop(id: number) {
+		this.covers.delete(id)
+	}
+
+	clear() {
+		this.covers.clear()
+	}
+}

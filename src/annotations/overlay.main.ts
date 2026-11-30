@@ -104,8 +104,7 @@ function createOverlay(bounds: Rectangle) {
 		overlayReady = true
 		sendAll()
 	})
-	// Shown once to take the display affinity, the same way as the border; hidden again while
-	// there is nothing to show
+	// Shown before taking the display affinity, the same way as the border
 	window.once('ready-to-show', () => {
 		window.showInactive()
 		excludeFromCaptureOnWindows(window)
@@ -116,14 +115,15 @@ function createOverlay(bounds: Rectangle) {
 }
 
 /**
- * Show the window while there is something to show and the source is on the screen. An empty
- * window is not kept on top of everything for nothing.
+ * Show the window while the shared source is on the screen. It stays shown while there are no
+ * strokes: a hidden window does not paint, and when shown again it showed for a moment the strokes
+ * it had before it was hidden.
  */
 function updateVisibility() {
 	if (!overlay || overlay.isDestroyed()) {
 		return
 	}
-	const visible = scene.size > 0 && lastBounds !== null
+	const visible = lastBounds !== null
 	if (visible && !overlay.isVisible()) {
 		overlay.showInactive()
 	} else if (!visible && overlay.isVisible()) {
@@ -233,12 +233,7 @@ export function setupAnnotationsOverlay() {
 		}
 		applyChange(scene, change)
 		sendToOverlay('change', change)
-		updateVisibility()
 	})
-	// The laser fades in the window by itself; once gone, the window can go too
-	setInterval(() => {
-		if (overlay && scene.expire(performance.now())) {
-			updateVisibility()
-		}
-	}, 500)
+	// The laser fades in the window by itself; the copy here only has to drop it
+	setInterval(() => scene.expire(performance.now()), 1000)
 }

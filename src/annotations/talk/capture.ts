@@ -182,7 +182,7 @@ class Compositor {
 			// A fading laser changes with every frame
 			if (this.overlayDirty || this.scene.animated) {
 				this.overlayCtx!.clearRect(0, 0, width, height)
-				paintScene(this.overlayCtx!, this.scene, width, height, now, { finishedShapesOnly: true })
+				paintScene(this.overlayCtx!, this.scene, width, height, now)
 				this.overlayDirty = false
 			}
 			const ctx = this.ctx!

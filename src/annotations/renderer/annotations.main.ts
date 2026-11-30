@@ -22,7 +22,10 @@ let frameRequest: number | null = null
  * Paint the strokes, again on every frame while a laser fades
  */
 function paint() {
-	frameRequest = null
+	if (frameRequest !== null) {
+		cancelAnimationFrame(frameRequest)
+		frameRequest = null
+	}
 	const ratio = window.devicePixelRatio || 1
 	const width = Math.round(window.innerWidth * ratio)
 	const height = Math.round(window.innerHeight * ratio)
@@ -33,9 +36,7 @@ function paint() {
 	const now = performance.now()
 	scene.expire(now)
 	ctx.clearRect(0, 0, width, height)
-	// Shapes being dragged are left out, as in the video: where this window is captured, they
-	// would be there twice for the drawer
-	paintScene(ctx, scene, width, height, now, { finishedShapesOnly: true })
+	paintScene(ctx, scene, width, height, now)
 	if (scene.animated) {
 		requestPaint()
 	}
@@ -53,12 +54,14 @@ window.TALK_DESKTOP.annotations.on('scene', (list: { a: string, s: AnStroke, don
 	for (const item of list) {
 		scene.put(item.a, item.s, item.done)
 	}
-	requestPaint()
+	paint()
 })
 
 window.TALK_DESKTOP.annotations.on('change', (change: SceneChange) => {
 	applyChange(scene, change)
-	requestPaint()
+	// At once, not on the next animation frame: what is on the screen must never be older than
+	// the change, or a stroke already gone shows up again for a moment
+	paint()
 })
 
 window.addEventListener('resize', requestPaint)
