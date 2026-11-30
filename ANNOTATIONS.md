@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-8 tested, build-an-9 not yet.**
+**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-9 built and tested, build-an-10 not yet.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -92,6 +92,14 @@ of the screensharing dialog, so those previews stay unpainted. For a request wit
    not pass the encoder's requests for a fresh frame on to the capture. So the last frame is
    sent again after 1 s without one. Otherwise a participant joining later would see nothing
    until the screen changes.
+6. **Frame stamps** (build-an-10). Each frame's timestamp is the time it is sent, set back by
+   0 to 8 ms at random. Every 50 ms each drawer is told, for the frames sent meanwhile, the
+   timestamp and the number of that drawer's last change the frame carries (`fr`). While anyone
+   draws over the video, every frame goes through the canvas, strokes or not: WebRTC takes the
+   RTP timestamp of a frame from the canvas from its timestamp, but of a frame passed on as
+   captured from the capture time. It smooths the difference over some 100 frames, so a switch
+   between the two threw the RTP timestamps off the frame timestamps for seconds (190 ms after
+   "Erase everything" in the test bed). See [Viewer side](#viewer-side).
 
 **Lifecycle:**
 
@@ -125,7 +133,12 @@ in `src/annotations/protocol.ts`.
 | `clear` | presenter → viewers | | Everything is gone (the presenter cleared it, or the share ended) |
 | `style` | both | `key[author, id]`, `c?`, `w?` | Change the colour or the width of a stroke of anyone (not a laser) |
 | `opt` | both | `numbers` | Show or hide the numbers of the strokes, for everyone |
+| `fr` | presenter → drawer | `f` | The frames sent lately: triples of the timestamp in µs, the drawer's last change `n` the frame carries, and 1 if it went through the canvas. Every 50 ms, at most 100 frames |
 | `move` | both | `key[author, id]`, `dx`, `dy` | Move a stroke of anyone by a distance, every 50 ms while dragged. Every side clamps it the same way to stay in the frame |
+
+`n` (build-an-10): every change a drawer sends (`add`, `pts`, `del`, `move`, `style`, `opt`)
+is numbered from 1. The presenter does not relay it. Clients without it still work: the
+drawer then reckons what the video shows by time.
 
 `a`, the author, is set only by the presenter when it relays. The presenter drops a change that
 carries `a`, and drops changes from anyone who has not subscribed or is not a participant of the
@@ -152,57 +165,61 @@ The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signal
   part the video does not show yet. The rest is left to the video. The two parts join at the
   last point the video shows, and nothing is there twice. Other people's strokes come only
   through the video.
-  - **Pen and laser lines are followed in the video** (`VideoTap.follow`). On every frame the
-    worker looks at the points after the last one the video shows, in order, at the spots the
-    presenter's smoothed line passes through (the midpoints between the points). The own copy
-    starts at the last point found. It goes over to the video in the frame the video element
-    shows, matched by the frame's RTP timestamp, not when the worker finds it a few
-    milliseconds earlier. Up to 3 points missed in a row are skipped: the codec may blur one.
-  - **Everything else is reckoned by time**: the highlighter (its colour in the video is not its
-    own), shapes, text, moved strokes. A change counts as shown when the newest frame of the
-    video came the video's delay (plus 200 ms) after it. The time of the newest frame is
-    taken, not the time now: while the video stands still, nothing goes over to it.
+  - **What the video shows is told by the presenter** (`talk/videoSync.ts`, build-an-10). The
+    presenter paints the strokes into each frame itself, so it knows which of the drawer's
+    changes a frame carries, and tells the drawer with the frame's timestamp (`fr`). The video
+    element gives the RTP timestamp of each frame it shows (`requestVideoFrameCallback`).
+    WebRTC derives the RTP timestamp from the frame's timestamp: the two differ by an offset
+    that stays the same within 1 to 2 ms (see [Measurements](#measurements)). The offset is not
+    known up front - the RTP timestamps start at random and the server shifts them - so it is
+    found by matching the two series: of all pairs of a frame shown and a frame told within 3 s
+    of each other, the difference most of them share, within 1 ms. The random 0 to 8 ms the
+    presenter sets each timestamp back by make the pattern unique; with the frames 33 ms apart,
+    a shift by one frame matches by chance only. 8 matches, twice as many as any other offset,
+    are needed. Then every frame shown is matched to its stamp within 3 ms, and the offset
+    follows the matches slowly. A stamp may come after its frame: when it comes, the frames
+    still without one are matched. After 15 painted frames without a match in a row the offset
+    is looked for again.
+  - So the drawer knows which own change the frame on the screen carries, and the own changes
+    sent are kept with how they left each stroke (`Viewer.sent`). A path is painted from the
+    last point the video shows; a shape, text or a moved stroke until the video shows it as it
+    is now. A video that stands still shows the same frame, and nothing goes over to it. No
+    time, delay or margin is guessed.
+  - Until the frames are matched (the first ~0.5 s of drawing), or with a presenter that does
+    not tell, it is reckoned by time: a change counts as shown when the newest frame came
+    800 ms (plus 200 ms) after it.
   - Whatever the video shows or not, the own copy of a change goes after 10 s, a laser's after
     its trail.
-  - Until build-an-8 everything was reckoned by time, and by the time now. In a real call the
-    presenter's video stood still for 0.5 to 4 s whenever someone drew (see build-an-9 below):
-    the own copy went meanwhile, and the line had holes until the video caught up.
-  - build-an-1 painted the whole own stroke for 1.5 s instead. In the test call the copy over
-    the video and the one in the video, a moment behind it, showed as a doubled line.
-  - **Measuring the delay.** The colour of the video under a point just drawn is watched frame
-    by frame (3×3 pixels) until it turns into the stroke's colour. The point is the newest one
-    of a pen or laser line, or the corner a rectangle, line or arrow is dragged from, which
-    stays where it is. A probe starts at most every 250 ms. The delay is the longest of the
-    last 5 measurements, 600 ms before the first one, clamped to 100…3000 ms. A point whose
-    background has a colour like the stroke's is not used. Nor is a frame that came more than
-    150 ms after the one before: it tells how long the video stood still, not how long it takes. Neither are the highlighter, whose
-    colour in the video is not its own, the ellipse and text.
-  - **No pixels are read on the main thread** (`talk/videoTap.ts`). Reading a pixel of a
-    `<video>` there makes Chromium copy the whole frame out of the decoder or the GPU first:
-    6 ms for 1080p, 15 to 25 ms for a Retina screen, and up to 230 ms while the GPU is busy
-    (measured in Electron 44, see [Measurements](#measurements)). Each probe and each frame of
-    a dragged shape stuttered, so drawing lagged until build-an-7. A worker gets the decoded
-    frames of a clone of the video's track instead (`MediaStreamTrackProcessor`), and reads only
-    what it needs: a 3×3 rect with `VideoFrame.copyTo` for a probe, a 640 px copy for the
-    shapes. It runs while the drawing mode is on. The newest frame is kept: it tells what is
-    under a probe before the stroke comes, also on a still screen that sends a frame a second.
+  - Earlier versions:
+    - build-an-1 painted the whole own stroke for 1.5 s. The copy over the video and the one in
+      the video, a moment behind it, showed as a doubled line.
+    - Up to build-an-8 everything was reckoned by time, and by the time now, with the delay
+      measured by watching the colour under a new point frame by frame. In a real call the
+      presenter's video stood still for 0.5 to 4 s whenever someone drew: the own copy went
+      meanwhile, and the line had holes until the video caught up.
+    - build-an-8 read those pixels in a worker (`MediaStreamTrackProcessor` on a clone of the
+      track) instead of the main thread, where reading a pixel of a `<video>` copies the whole
+      frame: 6 ms for 1080p, 15 to 25 ms for a Retina screen, up to 230 ms while the GPU was
+      busy. build-an-9 followed pen and laser lines in the video's pixels, frame by frame. All
+      of that is gone in build-an-10: no pixel of the video is read any more.
   - **Shapes** are painted into the video while they are dragged, so that everyone sees them
     grow. For the drawer, the video shows the shape a moment behind the pointer: one rectangle
     following the other. The single video is the same for everyone, so the lagging copy cannot
     be kept out of it for the drawer alone. It is cut out on the drawer's side instead
     (`ShapeCovers` in `echo.ts`):
-    - Every position of the shape while it is dragged is kept. The ones the video shows now are
-      found by the worker, on each new frame, in a small copy of it (640 px wide): at 16 points
-      along each copy's line, those no other copy passes near, does the frame have the shape's
-      colour? Which copies pass near a pixel is kept in a grid, updated as copies come and go.
-      Without a match, the copies around the measured delay are taken. Their neighbours are
-      always added.
+    - Every position of the shape sent to the presenter is kept (`Viewer.sent`). The one the
+      video shows is known from the frame stamps, and so is the next one: the compositor may
+      show the next frame before the video element tells about it. Those two are cut out. The
+      positions before the one shown are in no frame to come and are dropped.
     - Only thin bands along those copies are cut out (the line plus 8 video pixels). The band of
       the shape where it is now is left out, since the shape is painted there on top. So the
       sides a rectangle keeps while dragged stay live video.
     - The bands are filled from a background kept up to date from the video, wherever no copy
       can be, on every frame. Movement on the shared screen stays visible everywhere but in
-      those bands, and there it is a few frames old.
+      those bands, and there it is a few frames old. Only the area of the copies is redrawn,
+      not the whole frame. A moved stroke was in the video where it starts from, so the video
+      never showed what is under it: its band in the background is filled with the background
+      shifted across it.
     - "No copy can be" means none of the kept copies, not only the ones found in the frame.
       Until build-an-7 it was the found ones only. The video also shows positions between the
       kept ones, and the copies found are not always right. A copy the background took in then
@@ -211,8 +228,6 @@ The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signal
       (`labelBox` in `scene.ts`, 15 % wider for another system's font). Kept in the background,
       old names showed along the way of a dragged rectangle. The drawer takes the names from
       the call's participants, the own one from the account.
-    - Which copies the video may show is reckoned from the time of its newest frame too: while
-      it stands still, the copy it showed then is still cut out.
     - Once the video shows the shape where it was let go, nothing is cut out any more.
     - Earlier versions:
       - build-an-2 kept dragged shapes out of the video, so they appeared out of nowhere for
@@ -280,17 +295,74 @@ preview is behind the "You are sharing a screen" placeholder anyway.
   - In build-an-2 the window was also hidden while there were no strokes. A hidden window does not
     paint, so its canvas kept the last frame of a fading laser, which flashed when it was shown
     again.
-- **Kept out of the capture** the same way as the border (`excludeFromCaptureOnWindows`). Where
-  the OS does not allow it (macOS with ScreenCaptureKit), the captured window paints the same
+- **Kept out of the capture**: `setContentProtection(true)`, on Windows also the display
+  affinity of the border (`excludeFromCaptureOnWindows`). On macOS this works too: measured on
+  2026-11-30 with Electron 44 on macOS (Darwin 27), a content-protected window, opaque or a
+  transparent panel like this one, is not in a `getUserMedia` capture of the screen, while an
+  unprotected one is. Should an older macOS put it into the capture anyway, it paints the same
   strokes on the same pixels as the compositor: an opaque stroke looks the same, the
   highlighter comes out darker. A shared window is captured alone, so there the window is never
   in the video.
 - **Remote control looks through it.** On Windows the window is disabled, which
   `WindowFromPoint` skips. On macOS its CGWindowID is in `passThroughWindowIds`, which the hit
   test skips.
-- **Not on Linux**: a screen-sized transparent window turns black there where the compositor or
-  the alpha visual is missing (see the screenshare indicator).
-- **Not yet:** the presenter drawing in it, and hiding it while another window covers a shared
+- **Linux** (build-an-10, `linux.main.ts`), as Kontur.Talk does it:
+  - In a Wayland session (the default of Ubuntu 24.04) the app runs as an X11 client of
+    XWayland (`--ozone-platform=x11`, set before the app is ready, unless the command line sets
+    a platform or `TALK_DESKTOP_NATIVE_WAYLAND` is set; only when `DISPLAY` is there). A
+    Wayland client can neither put a window at a place of the screen nor keep it on top; an X11
+    client can. The screen is captured through the portal and PipeWire all the same
+    (`WebRTCPipeWireCapturer`): Chromium picks that by the session. The flatpak gets
+    `--socket=x11` next to `--socket=wayland` for it.
+  - The window needs a compositor: without one a screen-sized transparent window turns black.
+    Under XWayland the Wayland compositor composes; in an X11 session the owner of
+    `_NET_WM_CM_S<screen>` is looked up through libX11.
+  - Where: a shared screen by `display_id`; the portal gives none, so the only display, or the
+    only one of the size of the captured frames (the Talk window sends it with the share). A
+    shared window only in an X11 session, through the remote control's X11 lookup; the portal
+    tells nothing about where a window is.
+  - It cannot be kept out of the capture there: its strokes are on the same pixels as the
+    compositor's (the highlighter comes out darker), and while the presenter draws, the toolbar
+    is in the video. It is not cut out of the frames: whatever is put in its place goes stale
+    as soon as the screen changes.
+  - An X11 window that lets the mouse through gets no mouse moves (`forward` is macOS and
+    Windows only). While the presenter draws, the main process looks up the pointer every
+    50 ms and gives the window the mouse over the toolbar and its menus, whose places the page
+    sends (`annotations:controls`).
+  - Where none of this works (a window shared under Wayland, no compositor, several screens of
+    the same size), the presenter draws over a preview, see below.
+- **The presenter draws in it** (build-an-10). "Draw on your screen" in the
+  call's bottom bar, shown while sharing (`AnnotationCallButton`, `ownScreen` in
+  `talk/index.ts`), turns it on through the main process. The window then loads the same
+  drawing layer and toolbar as a drawer over a video (`renderer/ownDrawing.ts`), without a
+  video: it paints all the strokes itself. Its `Viewer` talks to the `Host` in the Talk window
+  over IPC (`annotations:fromOverlay` / `annotations:toOverlay`, checked against the sending
+  window in the main process), as a subscriber under the own session id: the presenter's
+  changes are applied as the presenter's own, and everyone else's reach the window as they
+  reach any drawer. No frame stamps are sent to it.
+  - The mouse: with the cursor tool the window lets clicks through to the screen
+    (`setIgnoreMouseEvents(true, { forward: true })`), but takes them over the toolbar, its
+    menus and the text field: the moves still come to the page, which tells the main process
+    where the pointer is. With a drawing tool it takes the mouse everywhere. While drawing the
+    window can take focus (keys: Esc, undo, Delete, text) and on Windows is enabled.
+  - Closing the toolbar, leaving the call or stopping the share turns it off.
+  - The toolbar is in this window, so it is not in the video either (see "Kept out of the
+    capture"), but on Linux. It starts at the top centre of the shared screen or window, below the menu bar
+    or a taskbar at the top, and can be dragged by its handle. Its place is kept apart from the
+    place of the toolbar over someone else's share.
+- **Drawing over a preview of the own share** (`talk/ownPreview.ts`, build-an-10), only where
+  there is no window over the screen (the main process tells the Talk window,
+  `annotations:overlayAvailable`). "Draw on your screen" then covers the Talk window with a panel: the toolbar docked
+  at its top, below it a clone of the captured track, without the strokes, and the same drawing
+  layer over it (`paintAll`: it paints all the strokes itself, at once). Its `Viewer` talks to
+  the `Host` in the same window. The toolbar is not in the video. Sharing the whole screen, the
+  panel is on it and so in the video, with the screen in it once more; sharing another window
+  avoids that.
+- **Logged** (build-an-10): when a share starts, `annotations.log` in the app's log directory
+  gets where the presenter will draw, and on Linux the session type, `WAYLAND_DISPLAY`,
+  `DISPLAY`, the desktop, the Ozone platform and whether it is the flatpak. The Nextcloud
+  server cannot tell: Chromium's user agent says "X11; Linux" under Wayland too.
+- **Not yet:** hiding it while another window covers a shared
   window.
 
 ## How others do it
@@ -310,6 +382,13 @@ Public documentation only (2026-11-30); none of them describe how the strokes tr
   - web users can join in.
 - **Webex** ([help](https://help.webex.com/article/ny9hlueb)): a separate transparent layer over
   the shared content.
+- **Kontur.Talk desktop 3.8.0**, as its Electron app shows (macOS bundle, 2026-11-30): its web
+  app opens windows through the wrapper with `setIgnoreMouseEvents`, `setFocusable`,
+  `setAlwaysOnTop`, `setAsOverlayWindow(targetWindowId)` (follows a shared window, macOS and
+  Windows only) and `setProtected` (content protection, macOS and Windows only). So the
+  drawing is a transparent window over the screen there too; on Linux it is not kept out of the
+  capture and does not follow a window, and nothing in it handles Wayland. The screen is
+  captured through PipeWire (`WebRTCPipeWireCapturer`).
 
 The restriction to whole-screen shares suggests the usual design: a layer over the presenter's
 screen, captured with it. This module paints into the frames instead, which also works for a
@@ -412,7 +491,7 @@ bed (two Electron 44 windows, a WebRTC loopback, the real drawing layer, a mouse
 
 After the changes no frame took longer than 18 ms, in any of these, at 1080p or Retina size.
 
-- **Pixels in a worker**, see "No pixels are read on the main thread" above. It also measures
+- **Pixels in a worker** (gone in build-an-10, see "Earlier versions" above). It also measured
   the delay more often (every 250 ms instead of 2 s), and for shapes too.
 - **The copies of a shape**: the check which copies pass near a point went over every pair of
   copies and every segment of them, which grew with the square of their number. A grid in the
@@ -457,6 +536,19 @@ a rectangle was not cut out.
 Still open: a slow presenter sends few frames while someone draws, and every other viewer sees
 the strokes come in jumps. To be measured on such a computer.
 
+**build-an-10:** no pixel of the video is read to know what it shows: the presenter tells which
+own changes each frame carries, and the drawer finds the frame it shows by its RTP timestamp
+(see "Viewer side"). The worker, the delay probes, the search for copies of a shape and its grid
+are gone. In the test bed (1920×1080, WebRTC loopback):
+
+| | Frames shown matched | Points of the line on neither copy |
+|---|---|---|
+| pen, video standing still 1.5 s of 4 s, build-an-9 | (followed in pixels) | 0.1 % |
+| pen, the same, build-an-10 | 197 of 226 (the rest before the offset was found) | 0.08 %, longest hole 6 points |
+| pen, move, pen, rectangle in a row, build-an-10 | 952 of 967, the offset found once | 0.09 % |
+
+The presenter draws on the own screen too, see "The presenter's screen".
+
 **Later:**
 
 - a snapshot with the strokes sent to the call's chat;
@@ -468,7 +560,7 @@ the strokes come in jumps. To be measured on such a computer.
 
 - [x] The presenter sees the strokes on the real screen: see
   [The presenter's screen](#the-presenters-screen) (Windows, macOS)
-- [ ] The presenter draws on their own screen
+- [x] The presenter draws on their own screen (build-an-10, not tried in a call yet)
 - [ ] A presenter switch "Allow drawing" (`hello.host = false`).
 - [ ] Move the compositor into a worker if the main thread turns out to stutter in calls.
 - [ ] Names next to the strokes being drawn, as Kontur.Talk does.
@@ -508,6 +600,20 @@ Mac (median of 15, worst in brackets):
 At a Retina size (3024×1964) the first one took 14 ms (23 ms), and up to 230 ms while the laser
 kept the GPU busy. In a worker fed by `MediaStreamTrackProcessor` the frames come as I420 in
 memory, and `copyTo` of a few pixels in RGBA costs next to nothing there.
+
+**RTP timestamps and frame timestamps** (build-an-10). A canvas at 30 fps went through a
+`MediaStreamTrackGenerator` with the timestamps written by the page, over a WebRTC loopback;
+the receiver read the frame number from the pixels and the RTP timestamp from the same
+`VideoFrame`, 40 s:
+
+| Sender | RTP/90 − timestamp/1000, spread after the first second | Interval error, p1…p99 |
+|---|---|---|
+| idle | 1 ms | −0.9…+0.8 ms |
+| main thread blocked 0 to 150 ms at random | about 5 ms, slowly | −0.9…+1.4 ms |
+
+In the first second the difference moves by up to 20 ms (more under load), and frames passed
+on with the capture's own timestamp have another one: see "Frame stamps" in
+[Painting into the video](#painting-into-the-video).
 
 **Frames of the received video**: `VideoFrame.metadata().rtpTimestamp` of a frame read with
 `MediaStreamTrackProcessor` is the same as `rtpTimestamp` of `requestVideoFrameCallback` when
