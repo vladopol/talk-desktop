@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-6 tested, build-an-7 not yet.**
+**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-7 tested, build-an-8 not yet.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -381,9 +381,38 @@ with a snapshot. build-an-4 cuts out only the lagging copies (see "Shapes" above
   pointer move. Now plain canvases are used, only the needed part is read, and a probe starts
   at most every 2 s.
 
+**build-an-8: drawing without lag.** build-an-7 still lagged for the drawer. Measured in a test
+bed (two Electron 44 windows, a WebRTC loopback, the real drawing layer, a mouse moving at
+250 Hz), the drawer's main thread was busy:
+
+| | Before | After |
+|---|---|---|
+| Pen, Retina screen | a 14 to 23 ms stall on every frame a probe watched | 3 %, no stalls |
+| Rectangle, 1080p / Retina | 54 % / 92 %, frames up to 70 ms | 4 % / 6 % |
+| Moving a pen stroke, 1080p | 67 %, frames up to 180 ms | 9 % |
+| Laser, 1080p | 25 frames a second, frames up to 300 ms | 60 frames a second |
+
+After the changes no frame took longer than 18 ms, in any of these, at 1080p or Retina size.
+
+- **Pixels in a worker**, see "No pixels are read on the main thread" above. It also measures
+  the delay more often (every 250 ms instead of 2 s), and for shapes too.
+- **The copies of a shape**: the check which copies pass near a point went over every pair of
+  copies and every segment of them, which grew with the square of their number. A grid in the
+  worker does it now.
+- **The laser** glowed through `shadowBlur` on each of its segments: a blur for each of a few
+  hundred segments, on every frame, on the drawer's screen and in the presenter's video. Two
+  wider faint layers under the line make the glow now.
+- **The frame's position** is read once for each pointer event, not for each of the points
+  merged into it: each read may lay out the whole Talk page again.
+- Found with the test bed and fixed too: old copies and names of a dragged shape showing in
+  stripes, see "Shapes" above.
+
 **Later:**
 
-- a snapshot with the strokes sent to the call's chat.
+- a snapshot with the strokes sent to the call's chat;
+- the presenter paints the author's name next to the end of a pen line. For the drawer it
+  follows the pen with the video's delay. It could be cut out the same way as the copies of a
+  shape.
 
 **Stage 2:**
 
