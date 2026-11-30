@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype, stage 1 written on branch `feat/annotations`, not yet tried in a real call.**
+**Status: prototype on branch `feat/annotations`; build-an-1 tried in a call, build-an-2 with the fixes.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -16,6 +16,7 @@ Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the f
 - [Protocol](#protocol)
 - [Viewer side](#viewer-side)
 - [Toolbar](#toolbar)
+- [The presenter's screen](#the-presenters-screen)
 - [Connecting to Talk](#connecting-to-talk)
 - [Implementation status](#implementation-status)
 - [Measurements](#measurements)
@@ -142,10 +143,23 @@ The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signal
 
 ## Viewer side
 
-- **What is shown over the video.** The video shows the strokes after the round trip through
-  the presenter and the encoder. Drawing without seeing the line is not possible, so the
-  drawer's own strokes are painted over the video while they are drawn and for 1.5 s after.
-  By then the video shows them. Other people's strokes come only through the video.
+- **What is shown over the video** (`talk/echo.ts`). The video shows the strokes after the
+  round trip through the presenter and the encoder. Drawing without seeing the line is not
+  possible, so the newest part of the drawer's own stroke is painted over the video: only the
+  points younger than the video's delay (plus 120 ms). The rest is left to the video. The two
+  parts join at the last point the video shows, and nothing is there twice. Other people's
+  strokes come only through the video.
+  - build-an-1 painted the whole own stroke for 1.5 s instead. In the test call the copy over
+    the video and the one in the video, a moment behind it, showed as a doubled line.
+  - **Measuring the delay.** While a pen line is drawn, the colour of the video under its newest
+    point is watched frame by frame (`requestVideoFrameCallback`, 3×3 pixels) until it turns
+    into the line's colour. The time it took goes into a running average, 600 ms before the
+    first measurement, clamped to 100…3000 ms. A point over a background of a similar colour
+    is not used. The highlighter and the laser are not used either: their colour in the video
+    is not their own.
+  - **Shapes** being dragged are not painted into the video (nor in the presenter's window), only
+    when they are let go. Otherwise the video would show the rectangle a moment behind the one
+    being dragged.
 - **Erasing.** The eraser hit-tests the local copy of the scene, about 8 px around the pointer.
 - **Undo and redo** cover the drawer's own actions: adding a stroke, erasing (also others'
   strokes), and "Erase everything". Erased strokes come back as the drawer's own copies, because
@@ -183,6 +197,34 @@ colour and thickness are kept in `localStorage`.
 A second click on an active tool opens its options: the variants of the group, 8 colours, and
 3 thicknesses. A coloured dot on the button shows the current colour.
 
+## The presenter's screen
+
+The presenter sees the strokes on the real screen, not only in Talk's preview of the share. That
+preview is behind the "You are sharing a screen" placeholder anyway.
+
+`src/annotations/overlay.main.ts` (main process) and `renderer/annotations.*` (the page):
+
+- The Talk window that shares tells the main process the sourceId (from the getUserMedia
+  constraints) and every change of the strokes (`SceneChange`). The main process keeps a copy,
+  to fill a window that loads later.
+- **The window.** A transparent, frameless, click-through window, always on top, over the
+  shared screen or window. It paints the same strokes the video carries. Its place comes from
+  the remote control's `injector.sourceRect`, through `getSourceRectGetter`: every 50 ms for a
+  window (the window follows it), every second for a screen. It is hidden while there are no
+  strokes or the window is minimized.
+- **Kept out of the capture** the same way as the border (`excludeFromCaptureOnWindows`). Where
+  the OS does not allow it (macOS with ScreenCaptureKit), the captured window paints the same
+  strokes on the same pixels as the compositor: an opaque stroke looks the same, the
+  highlighter comes out darker. A shared window is captured alone, so there the window is never
+  in the video.
+- **Remote control looks through it.** On Windows the window is disabled, which
+  `WindowFromPoint` skips. On macOS its CGWindowID is in `passThroughWindowIds`, which the hit
+  test skips.
+- **Not on Linux**: a screen-sized transparent window turns black there where the compositor or
+  the alpha visual is missing (see the screenshare indicator).
+- **Not yet:** the presenter drawing in it, and hiding it while another window covers a shared
+  window.
+
 ## Connecting to Talk
 
 **No change to spreed.** spreed calls one connector, `OCA.Talk.Desktop.remoteControl`
@@ -193,7 +235,8 @@ connector:
 - `attach` goes to both modules;
 - `mountScreen` mounts both layers. The drawing layer is above, and only takes the mouse while
   a drawing tool is picked;
-- `mountCallButton` mounts both buttons;
+- `mountCallButton` mounts both buttons, laid out in a row (the mount point was laid out for
+  one: in build-an-1 the two buttons stood one above the other);
 - `mountToolbarSlot` offers the top bar to both toolbars;
 - `setControlled` is true while either module needs it.
 
@@ -202,7 +245,7 @@ Each module can be removed from a build: `remoteControl` and `annotations` in
 
 ## Implementation status
 
-**Stage 1 (written, not yet tried in a real call):**
+**Stage 1:**
 
 - [x] Protocol, validation, limits (`protocol.ts`)
 - [x] Scene, painting of all tools, hit-testing (`scene.ts`)
@@ -213,18 +256,18 @@ Each module can be removed from a build: `remoteControl` and `annotations` in
   button in the bottom bar
 - [x] Connector shared with the remote control, build switch, Russian strings
 
+**build-an-1, tested in a call on 2026-11-30:** drawing works and the picture stays sharp.
+Three problems were found, fixed in build-an-2:
+
+- the two buttons in the bottom bar stood one above the other;
+- the own stroke showed doubled for a moment;
+- the presenter saw nothing on their own screen.
+
 **Stage 2:**
 
-- [ ] **The presenter sees the strokes on their real screen and draws there.** A
-  click-through transparent window over the shared screen or window, following the window when
-  a window is shared.
-  - It must be kept out of the capture, as the border is, or the strokes would be doubled in
-    the video. That works on Windows only (see `screenshareIndicator.window.ts`). On macOS and
-    Linux the window would have to be painted with the strokes left out of the composite,
-    which is only correct for screen shares.
-  - Transparent windows turn black on some Linux drivers.
-  - Until then the presenter sees the strokes in the call's preview of their own share, and
-    can turn off what each viewer draws only by stopping the share.
+- [x] The presenter sees the strokes on the real screen: see
+  [The presenter's screen](#the-presenters-screen) (Windows, macOS)
+- [ ] The presenter draws on their own screen
 - [ ] A presenter switch "Allow drawing" (`hello.host = false`).
 - [ ] Move the compositor into a worker if the main thread turns out to stutter in calls.
 - [ ] Names next to the strokes being drawn, as Kontur.Talk does.
