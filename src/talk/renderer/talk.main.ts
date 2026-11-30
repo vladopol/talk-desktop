@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+import { setupAnnotationCapture } from '../../annotations/talk/index.ts'
+import { BUILD_CONFIG } from '../../shared/build.config.ts'
 import { setupWebPage } from '../../shared/setupWebPage.js'
 import { setupScreenshareIndicator } from './screensharing/screenshareIndicator.ts'
 import { createTalkDesktopApp } from './TalkDesktop.app.ts'
@@ -16,6 +18,12 @@ await setupWebPage()
 
 // Mark the shared screen with a border while a screen is being shared
 setupScreenshareIndicator()
+
+// Paint the strokes of the participants into the own screen shares, see ANNOTATIONS.md.
+// After the indicator: the previews of the screensharing dialog stay unpainted.
+if (BUILD_CONFIG.annotations !== false) {
+	setupAnnotationCapture()
+}
 
 // Native tooltips of title attributes do not show up on macOS
 setupTitleTooltips()

@@ -1,0 +1,549 @@
+<!--
+  - SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
+  - SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+<script setup lang="ts">
+import type { ShallowRef } from 'vue'
+import type { AnTool } from '../protocol.ts'
+import type { ToolbarTool } from './tools.ts'
+import type { Viewer } from './viewer.ts'
+
+import { t } from '@nextcloud/l10n'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import AnnotationToolbar from './AnnotationToolbar.vue'
+import { LIMITS } from '../protocol.ts'
+import { paintStroke } from '../scene.ts'
+import { COLORS, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES } from './tools.ts'
+
+/*
+ * Over the big screen share of another participant: the surface to draw on, the drawer's own
+ * strokes until the video shows them, and the toolbar.
+ */
+
+const props = defineProps<{
+	viewer: Viewer
+	presenter: string
+	video: HTMLVideoElement
+	/** Pause Talk's own zoom and hide its bottom bar */
+	setControlled: (controlled: boolean) => void
+	/** The mount point in the call's top bar, when the call shows one */
+	toolbarSlot: ShallowRef<HTMLElement | null>
+}>()
+
+/** In the call's top bar the toolbar covers nothing of the screen; without one it floats over it */
+const topBar = computed(() => props.toolbarSlot.value)
+
+const STORAGE_KEY = 'talk-desktop:annotations'
+
+/** The settings of the toolbar, kept between calls */
+function loadSettings() {
+	try {
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- checked field by field
+		const saved: any = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') ?? {}
+		return {
+			color: COLORS.includes(saved.color) ? saved.color as string : COLORS[0]!,
+			size: [0, 1, 2].includes(saved.size) ? saved.size as number : 1,
+			position: typeof saved.position?.x === 'number' && typeof saved.position?.y === 'number' ? saved.position as { x: number, y: number } : null,
+		}
+	} catch {
+		return { color: COLORS[0]!, size: 1, position: null }
+	}
+}
+const settings = loadSettings()
+
+const tool = ref<ToolbarTool>('pen')
+const color = ref(settings.color)
+const size = ref(settings.size)
+/** Position of the toolbar in the layer, as fractions of its free space; null: top centre */
+const position = ref(settings.position)
+
+watch([color, size, position], () => {
+	try {
+		localStorage.setItem(STORAGE_KEY, JSON.stringify({ color: color.value, size: size.value, position: position.value }))
+	} catch {
+		// Only a convenience
+	}
+})
+
+const drawing = computed(() => props.viewer.view.drawing && props.viewer.view.presenter === props.presenter)
+const canClear = computed(() => {
+	for (const entry of props.viewer.scene.value.entries.values()) {
+		if (entry.stroke.k !== 'laser') {
+			return true
+		}
+	}
+	return false
+})
+
+const root = ref<HTMLElement | null>(null)
+const canvas = ref<HTMLCanvasElement | null>(null)
+const toolbar = ref<HTMLElement | null>(null)
+
+watch(drawing, (value) => {
+	props.setControlled(value)
+	if (value) {
+		tool.value = tool.value === 'cursor' ? 'pen' : tool.value
+		nextTick(placeToolbar)
+	}
+}, { immediate: true })
+watch(topBar, () => nextTick(placeToolbar))
+
+/**
+ * The frame inside the video element: shown with object-fit: contain, possibly zoomed by Talk
+ * before drawing started
+ */
+function frameRect() {
+	const { videoWidth, videoHeight } = props.video
+	if (!videoWidth || !videoHeight) {
+		return null
+	}
+	const rect = props.video.getBoundingClientRect()
+	const scale = Math.min(rect.width / videoWidth, rect.height / videoHeight)
+	const width = videoWidth * scale
+	const height = videoHeight * scale
+	return { left: rect.left + (rect.width - width) / 2, top: rect.top + (rect.height - height) / 2, width, height }
+}
+
+/**
+ * @param event - A pointer event
+ * @param event.clientX - Position in the window
+ * @param event.clientY - Position in the window
+ * @return The position in the frame, 0…1, and whether it is inside of it
+ */
+function toFrame(event: { clientX: number, clientY: number }) {
+	const frame = frameRect()
+	if (!frame) {
+		return null
+	}
+	const x = (event.clientX - frame.left) / frame.width
+	const y = (event.clientY - frame.top) / frame.height
+	return { x, y, inside: x >= 0 && x <= 1 && y >= 0 && y <= 1, frame }
+}
+
+const isPainting = ref(false)
+/** The text being typed, where it goes */
+const textInput = ref<{ x: number, y: number, left: number, top: number, value: string } | null>(null)
+const textArea = ref<HTMLTextAreaElement | null>(null)
+
+/**
+ * @param drawTool - A tool that draws
+ */
+function widthFor(drawTool: AnTool) {
+	return (drawTool === 'marker' ? MARKER_WIDTHS : drawTool === 'text' ? TEXT_SIZES : LINE_WIDTHS)[size.value]!
+}
+
+/**
+ * @param event - pointerdown on the surface
+ */
+function onPointerDown(event: PointerEvent) {
+	if (event.button !== 0) {
+		return
+	}
+	event.preventDefault()
+	const point = toFrame(event)
+	if (!point?.inside) {
+		return
+	}
+	if (textInput.value) {
+		commitText()
+		return
+	}
+	switch (tool.value) {
+		case 'cursor':
+			return
+		case 'eraser':
+			isPainting.value = true
+			eraseAt(point)
+			break
+		case 'text': {
+			const rootRect = root.value!.getBoundingClientRect()
+			textInput.value = { x: point.x, y: point.y, left: event.clientX - rootRect.left, top: event.clientY - rootRect.top, value: '' }
+			nextTick(() => textArea.value?.focus())
+			return
+		}
+		default:
+			isPainting.value = true
+			props.viewer.begin(tool.value, color.value, widthFor(tool.value), point.x, point.y)
+	}
+	const surface = event.currentTarget as HTMLElement
+	surface.setPointerCapture(event.pointerId)
+}
+
+/**
+ * @param point - Where the eraser is
+ * @param point.x - 0…1
+ * @param point.y - 0…1
+ * @param point.frame - The frame on the screen
+ * @param point.frame.width - In pixels
+ * @param point.frame.height - In pixels
+ */
+function eraseAt(point: { x: number, y: number, frame: { width: number, height: number } }) {
+	// Some 8 pixels around the pointer, however big the video is shown
+	props.viewer.eraseAt(point.x, point.y, point.frame.width / point.frame.height, 8 / point.frame.height)
+}
+
+/**
+ * @param event - pointermove on the surface
+ */
+function onPointerMove(event: PointerEvent) {
+	if (!isPainting.value) {
+		return
+	}
+	// The points the browser merged into this event, for a smooth line on a slow frame
+	const events = event.getCoalescedEvents?.() ?? [event]
+	for (const item of events.length ? events : [event]) {
+		const point = toFrame(item)
+		if (!point) {
+			continue
+		}
+		if (tool.value === 'eraser') {
+			if (point.inside) {
+				eraseAt(point)
+			}
+		} else {
+			props.viewer.move(point.x, point.y)
+		}
+	}
+}
+
+/**
+ * The pointer is released or lost
+ */
+function onPointerUp() {
+	if (!isPainting.value) {
+		return
+	}
+	isPainting.value = false
+	if (tool.value !== 'eraser') {
+		props.viewer.end()
+	}
+}
+
+/**
+ * Place the typed text
+ */
+function commitText() {
+	const input = textInput.value
+	textInput.value = null
+	if (input?.value.trim()) {
+		props.viewer.text(input.value, color.value, widthFor('text'), input.x, input.y)
+	}
+}
+
+/**
+ * @param event - keydown in the text field
+ */
+function onTextKeyDown(event: KeyboardEvent) {
+	event.stopPropagation()
+	if (event.key === 'Escape') {
+		textInput.value = null
+	} else if (event.key === 'Enter' && !event.shiftKey) {
+		event.preventDefault()
+		commitText()
+	}
+}
+
+const textStyle = computed(() => {
+	const frame = frameRect()
+	const fontSize = frame ? widthFor('text') / 1000 * frame.height : 16
+	return textInput.value
+		? { left: `${textInput.value.left}px`, top: `${textInput.value.top}px`, color: color.value, fontSize: `${fontSize}px` }
+		: {}
+})
+
+/**
+ * Shortcuts while drawing: undo, redo, and Escape back to the cursor
+ *
+ * @param event - keydown anywhere in the window
+ */
+function onKeyDown(event: KeyboardEvent) {
+	const target = event.target as HTMLElement | null
+	if (!drawing.value || target?.closest('input, textarea, [contenteditable="true"]')) {
+		return
+	}
+	const mod = event.ctrlKey || event.metaKey
+	if (mod && event.code === 'KeyZ') {
+		event.preventDefault()
+		if (event.shiftKey) {
+			props.viewer.redo()
+		} else {
+			props.viewer.undo()
+		}
+	} else if (mod && event.code === 'KeyY') {
+		event.preventDefault()
+		props.viewer.redo()
+	} else if (event.key === 'Escape' && tool.value !== 'cursor') {
+		event.preventDefault()
+		tool.value = 'cursor'
+	}
+}
+
+/*
+ * The own strokes over the video: the video brings them back after the round trip through the
+ * presenter and the encoder, which takes a moment, and drawing without seeing the line is not
+ * possible. Shown while being drawn and for a while after.
+ */
+let frameRequest: number | null = null
+
+/**
+ * Paint the own strokes that the video may not show yet
+ */
+function paintEcho() {
+	frameRequest = null
+	const element = canvas.value
+	const frame = frameRect()
+	if (!element || !root.value) {
+		return
+	}
+	const rootRect = root.value.getBoundingClientRect()
+	const ratio = window.devicePixelRatio || 1
+	const width = Math.round(rootRect.width * ratio)
+	const height = Math.round(rootRect.height * ratio)
+	if (element.width !== width || element.height !== height) {
+		element.width = width
+		element.height = height
+	}
+	const ctx = element.getContext('2d')!
+	ctx.clearRect(0, 0, width, height)
+	if (!frame || !drawing.value) {
+		return
+	}
+	const now = performance.now()
+	const me = props.viewer.sessionId
+	let pending = false
+	ctx.save()
+	ctx.scale(ratio, ratio)
+	ctx.translate(frame.left - rootRect.left, frame.top - rootRect.top)
+	ctx.beginPath()
+	ctx.rect(0, 0, frame.width, frame.height)
+	ctx.clip()
+	for (const entry of props.viewer.scene.value.entries.values()) {
+		const fresh = !entry.done || now - entry.changedAt < LIMITS.LOCAL_ECHO
+		const fading = entry.stroke.k === 'laser' && now - (entry.times?.at(-1) ?? entry.changedAt) < LIMITS.LASER_TRAIL
+		if (entry.author !== me || !(fresh || fading)) {
+			continue
+		}
+		paintStroke(ctx, entry, frame.width, frame.height, now)
+		pending = true
+	}
+	ctx.restore()
+	// Keep painting until the last fresh stroke has gone over to the video
+	if (pending) {
+		requestPaint()
+	}
+}
+
+/**
+ * Paint on the next animation frame
+ */
+function requestPaint() {
+	frameRequest ??= requestAnimationFrame(paintEcho)
+}
+
+watch(props.viewer.scene, requestPaint)
+watch(drawing, requestPaint)
+
+/*
+ * The toolbar floats over the screen. It can be moved by its handle; its place is kept as a
+ * fraction of the free space, so that it stays in the layer when the window is resized.
+ */
+const toolbarStyle = ref<Record<string, string>>({})
+
+/**
+ * Put the toolbar at its place
+ */
+function placeToolbar() {
+	if (!root.value || !toolbar.value || topBar.value) {
+		return
+	}
+	const free = {
+		x: Math.max(root.value.clientWidth - toolbar.value.offsetWidth, 0),
+		y: Math.max(root.value.clientHeight - toolbar.value.offsetHeight, 0),
+	}
+	const place = position.value ?? { x: 0.5, y: 0 }
+	toolbarStyle.value = {
+		left: `${Math.round(place.x * free.x)}px`,
+		top: `${Math.round(place.y * free.y + (position.value ? 0 : 8))}px`,
+	}
+}
+
+/**
+ * Move the toolbar with the pointer that grabbed its handle
+ *
+ * @param event - pointerdown on the handle
+ */
+function onDragStart(event: PointerEvent) {
+	if (!root.value || !toolbar.value) {
+		return
+	}
+	event.preventDefault()
+	const handle = event.currentTarget as HTMLElement
+	handle.setPointerCapture(event.pointerId)
+	const start = { x: event.clientX - toolbar.value.offsetLeft, y: event.clientY - toolbar.value.offsetTop }
+	const onMove = (move: PointerEvent) => {
+		const free = {
+			x: Math.max(root.value!.clientWidth - toolbar.value!.offsetWidth, 1),
+			y: Math.max(root.value!.clientHeight - toolbar.value!.offsetHeight, 1),
+		}
+		position.value = {
+			x: Math.min(Math.max((move.clientX - start.x) / free.x, 0), 1),
+			y: Math.min(Math.max((move.clientY - start.y) / free.y, 0), 1),
+		}
+		placeToolbar()
+	}
+	const onUp = () => {
+		handle.removeEventListener('pointermove', onMove)
+		handle.removeEventListener('pointerup', onUp)
+		handle.removeEventListener('lostpointercapture', onUp)
+	}
+	handle.addEventListener('pointermove', onMove)
+	handle.addEventListener('pointerup', onUp)
+	handle.addEventListener('lostpointercapture', onUp)
+}
+
+const resizeObserver = new ResizeObserver(() => {
+	placeToolbar()
+	requestPaint()
+})
+
+onMounted(() => {
+	props.viewer.setPresenter(props.presenter)
+	resizeObserver.observe(props.video)
+	if (root.value) {
+		resizeObserver.observe(root.value)
+	}
+	window.addEventListener('keydown', onKeyDown)
+})
+
+onBeforeUnmount(() => {
+	resizeObserver.disconnect()
+	window.removeEventListener('keydown', onKeyDown)
+	if (frameRequest !== null) {
+		cancelAnimationFrame(frameRequest)
+	}
+	if (props.viewer.view.presenter === props.presenter) {
+		props.viewer.setPresenter(null)
+	}
+})
+
+const cursorClass = computed(() => `annotation-layer__surface--${tool.value}`)
+</script>
+
+<template>
+	<div ref="root" class="annotation-layer">
+		<canvas ref="canvas" class="annotation-layer__echo" />
+
+		<div
+			v-if="drawing && tool !== 'cursor'"
+			class="annotation-layer__surface"
+			:class="cursorClass"
+			@pointerdown="onPointerDown"
+			@pointermove="onPointerMove"
+			@pointerup="onPointerUp"
+			@lostpointercapture="onPointerUp"
+			@contextmenu.prevent
+			@dblclick.stop
+			@wheel.stop.prevent />
+
+		<textarea
+			v-if="textInput"
+			ref="textArea"
+			v-model="textInput.value"
+			class="annotation-layer__text"
+			:style="textStyle"
+			:placeholder="t('talk_desktop', 'Text')"
+			:maxlength="LIMITS.MAX_TEXT"
+			rows="1"
+			@keydown="onTextKeyDown"
+			@blur="commitText" />
+
+		<Teleport :to="topBar ?? 'body'" :disabled="!topBar">
+			<div
+				v-if="drawing"
+				ref="toolbar"
+				class="annotation-layer__toolbar"
+				:class="topBar ? 'annotation-layer__toolbar--top-bar' : 'annotation-layer__toolbar--floating'"
+				:style="topBar ? undefined : toolbarStyle">
+				<AnnotationToolbar
+					v-model:tool="tool"
+					v-model:color="color"
+					v-model:size="size"
+					:docked="!!topBar"
+					:canUndo="viewer.view.canUndo"
+					:canRedo="viewer.view.canRedo"
+					:canClear="canClear"
+					@undo="viewer.undo()"
+					@redo="viewer.redo()"
+					@clear="viewer.clearAll()"
+					@close="viewer.setDrawing(false)"
+					@drag="onDragStart" />
+			</div>
+		</Teleport>
+	</div>
+</template>
+
+<style scoped>
+.annotation-layer {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	/* Above the remote control layer: while drawing the mouse draws */
+	z-index: 6;
+}
+
+.annotation-layer__echo {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+}
+
+.annotation-layer__surface {
+	position: absolute;
+	inset: 0;
+	pointer-events: auto;
+	touch-action: none;
+	cursor: crosshair;
+}
+
+.annotation-layer__surface--text {
+	cursor: text;
+}
+
+.annotation-layer__surface--eraser {
+	cursor: cell;
+}
+
+.annotation-layer__text {
+	position: absolute;
+	min-width: 120px;
+	min-height: 0;
+	margin: 0;
+	padding: 0 2px;
+	border: 1px dashed currentColor;
+	border-radius: 0;
+	background: rgba(0, 0, 0, 0.15);
+	font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+	font-weight: 600;
+	line-height: 1.25;
+	field-sizing: content;
+	resize: none;
+	pointer-events: auto;
+}
+
+.annotation-layer__toolbar {
+	pointer-events: auto;
+}
+
+.annotation-layer__toolbar--floating {
+	position: absolute;
+	z-index: 1;
+}
+
+.annotation-layer__toolbar--top-bar {
+	display: flex;
+	flex: 0 0 auto;
+	min-width: 0;
+}
+</style>

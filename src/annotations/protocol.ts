@@ -1,0 +1,164 @@
+/**
+ * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+/*
+ * Drawing over a screen share: the messages exchanged over the call's signaling.
+ * See ANNOTATIONS.md, "Protocol".
+ *
+ * Positions are in the shared frame, 0…COORD_MAX on both axes, as integers: a stroke stays on
+ * the same spot whatever size the video is shown at on each side.
+ */
+
+export const AN_TYPE = 'an'
+export const AN_VERSION = 1
+
+/** Positions are integers 0…COORD_MAX across the frame */
+export const COORD_MAX = 10_000
+
+export const TOOLS = ['pen', 'marker', 'laser', 'line', 'arrow', 'rect', 'ellipse', 'text'] as const
+export type AnTool = typeof TOOLS[number]
+
+/** Tools whose points are a free path, sent in parts while drawing; the others have two points */
+export const PATH_TOOLS: ReadonlySet<AnTool> = new Set<AnTool>(['pen', 'marker', 'laser'])
+
+export const LIMITS = Object.freeze({
+	/** Points of one stroke (x and y count as one) */
+	MAX_POINTS: 4000,
+	/** Points in one pts message */
+	MAX_POINTS_PER_MESSAGE: 400,
+	/** Size of one message with the scene, under the 64 KiB of the signaling server */
+	MAX_SCENE_BYTES: 48 * 1024,
+	/** Strokes on the presenter's screen at once */
+	MAX_STROKES: 1000,
+	/** Strokes of one author */
+	MAX_STROKES_PER_AUTHOR: 300,
+	MAX_TEXT: 500,
+	/** Width in thousandths of the frame height */
+	MAX_WIDTH: 100,
+	/**
+	 * Messages per second from one session. A drawer sends 20; the presenter relays everyone's,
+	 * so the limit leaves room for several drawing at once.
+	 */
+	MAX_MESSAGES_PER_SECOND: 200,
+	/** How often a stroke in progress is sent */
+	SEND_INTERVAL: 50,
+	/** How long each point of a laser line lives: the line thins and fades from its tail */
+	LASER_TRAIL: 1000,
+	/** How long the drawer's own copy of a stroke stays over the video: until the video shows it */
+	LOCAL_ECHO: 1500,
+	/** The presenter sends the still screen again after this long without a frame */
+	KEEP_ALIVE: 1000,
+})
+
+/** A stroke as it travels */
+export type AnStroke = {
+	/** Unique per author */
+	id: number
+	k: AnTool
+	/** Color, #rrggbb */
+	c: string
+	/** Width in thousandths of the frame height */
+	w: number
+	/** Points x0, y0, x1, y1, … in 0…COORD_MAX */
+	p: number[]
+	/** Text of a text stroke */
+	t?: string
+}
+
+type Base<Op extends string> = { type: typeof AN_TYPE, v: typeof AN_VERSION, op: Op }
+
+/** Announces the module; host: this client shares a screen that can be drawn on now */
+export type AnHello = Base<'hello'> & { host: boolean, re?: boolean }
+/** Viewer → presenter: start or stop receiving the strokes, with the drawing mode */
+export type AnSub = Base<'sub'> & { on: boolean }
+/** A whole stroke, new or replacing the one with the same id. a: the author, from the presenter only */
+export type AnAdd = Base<'add'> & { s: AnStroke, a?: string, done?: boolean }
+/** More points of a path stroke */
+export type AnPts = Base<'pts'> & { id: number, p: number[], a?: string, done?: boolean }
+/** Remove strokes, by author and id */
+export type AnDel = Base<'del'> & { ids: [string, number][] }
+/** Presenter → viewers: everything was removed */
+export type AnClear = Base<'clear'>
+/** Presenter → a viewer who starts drawing: what is drawn already, in parts; first replaces all */
+export type AnScene = Base<'scene'> & { list: { a: string, s: AnStroke, done?: boolean }[], first: boolean }
+
+export type AnMessage = AnHello | AnSub | AnAdd | AnPts | AnDel | AnClear | AnScene
+export type AnPayload = AnMessage extends infer M ? M extends AnMessage ? Omit<M, 'type' | 'v'> : never : never
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const isInt = (value: unknown, min: number, max: number): value is number => Number.isInteger(value) && (value as number) >= min && (value as number) <= max
+const isAuthor = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 64
+const COLOR_RE = /^#[0-9a-f]{6}$/i
+
+/**
+ * @param value - Points
+ * @param max - The most points allowed
+ */
+function isPoints(value: unknown, max: number): value is number[] {
+	return Array.isArray(value) && value.length % 2 === 0 && value.length <= max * 2 && value.every((n) => isInt(n, 0, COORD_MAX))
+}
+
+/**
+ * @param value - A stroke as received
+ */
+export function isStroke(value: unknown): value is AnStroke {
+	if (!isObject(value) || !isInt(value.id, 0, Number.MAX_SAFE_INTEGER) || !(TOOLS as readonly unknown[]).includes(value.k)) {
+		return false
+	}
+	if (typeof value.c !== 'string' || !COLOR_RE.test(value.c) || !isInt(value.w, 1, LIMITS.MAX_WIDTH) || !isPoints(value.p, LIMITS.MAX_POINTS)) {
+		return false
+	}
+	const tool = value.k as AnTool
+	if (tool === 'text') {
+		return value.p.length === 2 && typeof value.t === 'string' && value.t.length > 0 && value.t.length <= LIMITS.MAX_TEXT
+	}
+	if (value.t !== undefined) {
+		return false
+	}
+	return PATH_TOOLS.has(tool) ? value.p.length >= 2 : value.p.length === 4
+}
+
+/**
+ * Validate an incoming message. Anything that does not match exactly is dropped: the sender
+ * may be any session on the signaling server.
+ *
+ * @param raw - The message data as received from the signaling
+ * @return The message, or null
+ */
+export function parseAnMessage(raw: unknown): AnMessage | null {
+	if (!isObject(raw) || raw.type !== AN_TYPE || raw.v !== AN_VERSION) {
+		return null
+	}
+	if (raw.a !== undefined && !isAuthor(raw.a)) {
+		return null
+	}
+	if (raw.done !== undefined && typeof raw.done !== 'boolean') {
+		return null
+	}
+	switch (raw.op) {
+		case 'hello':
+			return typeof raw.host === 'boolean' && (raw.re === undefined || typeof raw.re === 'boolean') ? raw as AnHello : null
+		case 'sub':
+			return typeof raw.on === 'boolean' ? raw as AnSub : null
+		case 'add':
+			return isStroke(raw.s) ? raw as AnAdd : null
+		case 'pts':
+			return isInt(raw.id, 0, Number.MAX_SAFE_INTEGER) && isPoints(raw.p, LIMITS.MAX_POINTS_PER_MESSAGE) ? raw as AnPts : null
+		case 'del':
+			return Array.isArray(raw.ids) && raw.ids.length <= LIMITS.MAX_STROKES
+				&& raw.ids.every((key) => Array.isArray(key) && key.length === 2 && isAuthor(key[0]) && isInt(key[1], 0, Number.MAX_SAFE_INTEGER))
+				? raw as AnDel
+				: null
+		case 'clear':
+			return raw as AnClear
+		case 'scene':
+			return typeof raw.first === 'boolean' && Array.isArray(raw.list) && raw.list.length <= LIMITS.MAX_STROKES
+				&& raw.list.every((item) => isObject(item) && isAuthor(item.a) && isStroke(item.s) && (item.done === undefined || typeof item.done === 'boolean'))
+				? raw as AnScene
+				: null
+		default:
+			return null
+	}
+}
