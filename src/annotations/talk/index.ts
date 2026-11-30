@@ -39,6 +39,8 @@ const connectionReady = Promise.withResolvers<void>()
  */
 export function setupAnnotationCapture() {
 	capture.install()
+	// The window with the strokes over the own screen follows the share
+	capture.onSharingChange(() => window.TALK_DESKTOP.annotations?.share(capture.sourceId))
 }
 
 /**

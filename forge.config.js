@@ -678,6 +678,14 @@ module.exports = {
 							},
 						},
 						{
+							name: 'talk_desktop__window_annotations',
+							html: './src/annotations/renderer/annotations.html',
+							js: './src/annotations/renderer/annotations.main.ts',
+							preload: {
+								js: './src/preload.js',
+							},
+						},
+						{
 							name: 'talk_desktop__window_certificate',
 							html: './src/certificate/renderer/certificate.html',
 							js: './src/certificate/renderer/certificate.main.ts',

@@ -25,23 +25,28 @@ declare class MediaStreamTrackGenerator extends MediaStreamTrack {
 }
 
 type LegacyDesktopConstraints = {
-	mandatory?: { chromeMediaSource?: string }
+	mandatory?: { chromeMediaSource?: string, chromeMediaSourceId?: string }
 }
 
 /** The fastest a scene change is repainted, while the shared screen itself does not change */
 const MAX_REPAINT_FPS = 30
 
+/** The sourceId of the screensharing dialog for all the screens at once */
+const ENTIRE_DESKTOP_SOURCE_ID = 'entire-desktop:0:0'
+
 /**
- * Whether getUserMedia is asked for a screen or a window of the screensharing dialog
+ * The sourceId getUserMedia is asked for, when it is a screen or a window of the screensharing
+ * dialog
  *
  * @param constraints - getUserMedia constraints
  */
-function isDesktopCapture(constraints?: MediaStreamConstraints) {
+function getDesktopSourceId(constraints?: MediaStreamConstraints): string | null {
 	const video = constraints?.video
 	if (!video || typeof video === 'boolean') {
-		return false
+		return null
 	}
-	return (video as unknown as LegacyDesktopConstraints).mandatory?.chromeMediaSource === 'desktop'
+	const mandatory = (video as unknown as LegacyDesktopConstraints).mandatory
+	return mandatory?.chromeMediaSource === 'desktop' ? mandatory.chromeMediaSourceId ?? ENTIRE_DESKTOP_SOURCE_ID : null
 }
 
 /**
@@ -177,7 +182,7 @@ class Compositor {
 			// A fading laser changes with every frame
 			if (this.overlayDirty || this.scene.animated) {
 				this.overlayCtx!.clearRect(0, 0, width, height)
-				paintScene(this.overlayCtx!, this.scene, width, height, now)
+				paintScene(this.overlayCtx!, this.scene, width, height, now, { finishedShapesOnly: true })
 				this.overlayDirty = false
 			}
 			const ctx = this.ctx!
@@ -239,12 +244,18 @@ class Compositor {
  */
 export class AnnotationCapture {
 	private compositor: Compositor | null = null
+	private sharedSourceId: string | null = null
 	private readonly listeners = new Set<(sharing: boolean) => void>()
 
 	constructor(readonly scene: Scene) {}
 
 	get sharing() {
 		return this.compositor !== null
+	}
+
+	/** The sourceId being shared, or null */
+	get sourceId() {
+		return this.compositor ? this.sharedSourceId : null
 	}
 
 	/**
@@ -276,18 +287,20 @@ export class AnnotationCapture {
 		mediaDevices.getUserMedia = async (constraints?: MediaStreamConstraints) => {
 			const stream = await getUserMedia(constraints)
 			const [video] = stream.getVideoTracks()
-			if (!isDesktopCapture(constraints) || !video) {
+			const sourceId = getDesktopSourceId(constraints)
+			if (!sourceId || !video) {
 				return stream
 			}
-			return this.wrap(stream, video)
+			return this.wrap(stream, video, sourceId)
 		}
 	}
 
 	/**
 	 * @param stream - The captured stream
 	 * @param video - Its video track
+	 * @param sourceId - What is shared
 	 */
-	private wrap(stream: MediaStream, video: MediaStreamTrack) {
+	private wrap(stream: MediaStream, video: MediaStreamTrack, sourceId: string) {
 		try {
 			// One share at a time: a new one replaces the old one in Talk too
 			this.scene.clear()
@@ -299,6 +312,7 @@ export class AnnotationCapture {
 				}
 			})
 			this.compositor = compositor
+			this.sharedSourceId = sourceId
 			this.notify()
 			return new MediaStream([compositor.track, ...stream.getAudioTracks()])
 		} catch (error) {

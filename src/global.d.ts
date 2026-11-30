@@ -82,6 +82,7 @@ declare interface Window {
  */
 
 // Electron Forge built constants
+declare const TALK_DESKTOP__WINDOW_ANNOTATIONS_PRELOAD_WEBPACK_ENTRY: string
 declare const TALK_DESKTOP__WINDOW_AUTHENTICATION_PRELOAD_WEBPACK_ENTRY: string
 declare const TALK_DESKTOP__WINDOW_CALLBOX_PRELOAD_WEBPACK_ENTRY: string
 declare const TALK_DESKTOP__WINDOW_CERTIFICATE_PRELOAD_WEBPACK_ENTRY: string

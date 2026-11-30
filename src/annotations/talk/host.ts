@@ -11,6 +11,7 @@
 
 import type { SpreedCollection } from '../../remote-control/talk/channel.ts'
 import type { AnMessage, AnPayload, AnStroke } from '../protocol.ts'
+import type { SceneChange } from '../scene.ts'
 import type { AnnotationCapture } from './capture.ts'
 import type { Channel } from './channel.ts'
 
@@ -36,6 +37,15 @@ export class Host {
 				this.subscribers.clear()
 			}
 		}))
+	}
+
+	/**
+	 * Pass a change on to the window over the presenter's own screen
+	 *
+	 * @param change - What changed
+	 */
+	private toOverlay(change: SceneChange) {
+		window.TALK_DESKTOP.annotations?.change(change)
 	}
 
 	destroy() {
@@ -81,12 +91,14 @@ export class Host {
 			case 'add':
 				if (scene.put(from, message.s, message.done ?? false)) {
 					changed = true
+					this.toOverlay({ t: 'put', a: from, s: message.s, done: message.done ?? false })
 					this.broadcast({ op: 'add', s: message.s, a: from, ...(message.done ? { done: true } : {}) }, from)
 				}
 				break
 			case 'pts':
 				if (scene.append(from, message.id, message.p, message.done ?? false)) {
 					changed = true
+					this.toOverlay({ t: 'append', a: from, id: message.id, p: message.p, done: message.done ?? false })
 					this.broadcast({ op: 'pts', id: message.id, p: message.p, a: from, ...(message.done ? { done: true } : {}) }, from)
 				}
 				break
@@ -95,6 +107,7 @@ export class Host {
 				const removed = message.ids.filter(([author, id]) => scene.delete(author, id))
 				if (removed.length) {
 					changed = true
+					this.toOverlay({ t: 'delete', ids: removed })
 					this.broadcast({ op: 'del', ids: removed }, from)
 				}
 				break
@@ -103,6 +116,7 @@ export class Host {
 				// Only the presenter clears everything at once
 				if (from === this.channel.sessionId && scene.clear()) {
 					changed = true
+					this.toOverlay({ t: 'clear' })
 					this.broadcast({ op: 'clear' })
 				}
 				break

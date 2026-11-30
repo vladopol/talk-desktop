@@ -7,6 +7,7 @@ const { app, ipcMain, desktopCapturer, nativeImage, systemPreferences, shell, se
 const { default: mri } = require('mri')
 const { spawn } = require('node:child_process')
 const path = require('node:path')
+const { setupAnnotationsOverlay } = require('./annotations/overlay.main.ts')
 const { setupMenu } = require('./app/app.menu.js')
 const { loadAppConfig, getAppConfig, setAppConfig } = require('./app/AppConfig.ts')
 const { appData } = require('./app/AppData.js')
@@ -251,6 +252,9 @@ let isInWindowRelaunch = false
 app.whenReady().then(async () => {
 	// Remote control during screen sharing, see REMOTE-CONTROL.md
 	setupRemoteControl()
+	if (BUILD_CONFIG.annotations !== false) {
+		setupAnnotationsOverlay()
+	}
 
 	await loadAppConfig()
 	await runMigrations()

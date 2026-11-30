@@ -115,6 +115,29 @@ const TALK_DESKTOP = {
 	 */
 	setScreenshareIndicator: (sourceId) => ipcRenderer.send('app:setScreenshareIndicator', sourceId),
 	/**
+	 * Drawing over a screen share, see ANNOTATIONS.md: the strokes over the presenter's own
+	 * screen, in a window of their own
+	 */
+	annotations: {
+		/** @param {string|null} sourceId - The sourceId being shared, or null */
+		share: (sourceId) => ipcRenderer.send('annotations:share', sourceId),
+		/** @param {object} change - A change of the strokes */
+		change: (change) => ipcRenderer.send('annotations:change', change),
+		/**
+		 * Subscribe to an event of the window over the screen
+		 *
+		 * @param {'scene'|'change'} name - Event
+		 * @param {(...args: unknown[]) => void} callback - Called with the event arguments
+		 * @return {() => void} Unsubscribe
+		 */
+		on: (name, callback) => {
+			const channel = 'annotations:' + name
+			const handler = (event, ...args) => callback(...args)
+			ipcRenderer.on(channel, handler)
+			return () => ipcRenderer.removeListener(channel, handler)
+		},
+	},
+	/**
 	 * Remote control during screen sharing, see REMOTE-CONTROL.md.
 	 * A narrow API: the main process keeps the session and re-checks everything sent here.
 	 */
