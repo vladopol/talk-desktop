@@ -227,7 +227,7 @@ function segmentDistance(px: number, py: number, ax: number, ay: number, bx: num
  * @param aspect - Frame width / height
  * @param tolerance - In frame heights
  */
-function hitsStroke(stroke: AnStroke, x: number, y: number, aspect: number, tolerance: number): boolean {
+export function hitsStroke(stroke: AnStroke, x: number, y: number, aspect: number, tolerance: number): boolean {
 	const px = x * aspect
 	const py = y
 	const point = (i: number) => [stroke.p[i]! / COORD_MAX * aspect, stroke.p[i + 1]! / COORD_MAX] as const

@@ -14,6 +14,7 @@
 import type { SceneEntry } from '../scene.ts'
 
 import { COORD_MAX, PATH_TOOLS } from '../protocol.ts'
+import { hitsStroke, paintStroke } from '../scene.ts'
 
 /** How long the video takes, before anything is measured */
 const DEFAULT_DELAY = 600
@@ -23,6 +24,12 @@ const MAX_DELAY = 3000
 const MARGIN = 120
 /** A probe the video never confirms is given up after this */
 const PROBE_TIMEOUT = 3000
+/** Copies drawn this long before the video's delay are still looked for in it */
+const CUT_SLACK = 500
+/** Width of the small copy of the video the copies are looked for in */
+const DETECT_WIDTH = 640
+/** Points looked at along a copy */
+const DETECT_POINTS = 16
 /** Colour distance under which a pixel of the video counts as the stroke */
 const MATCH_DISTANCE = 80
 /** The background under a probe must differ this much from the stroke, or it proves nothing */
@@ -172,6 +179,62 @@ export class VideoDelay {
 }
 
 /**
+ * Points along the line of a shape, in 0…1 of the frame
+ *
+ * @param p - Its two points
+ * @param tool - Its tool
+ */
+function outlinePoints(p: number[], tool: SceneEntry['stroke']['k']): [number, number][] {
+	const [ax, ay, bx, by] = [p[0]! / COORD_MAX, p[1]! / COORD_MAX, p[2]! / COORD_MAX, p[3]! / COORD_MAX]
+	const points: [number, number][] = []
+	for (let i = 0; i < DETECT_POINTS; i++) {
+		const t = (i + 0.5) / DETECT_POINTS
+		if (tool === 'rect') {
+			// Around the four sides
+			const side = Math.floor(t * 4)
+			const u = t * 4 - side
+			points.push(side === 0 ? [ax + (bx - ax) * u, ay] : side === 1 ? [bx, ay + (by - ay) * u] : side === 2 ? [bx - (bx - ax) * u, by] : [ax, by - (by - ay) * u])
+		} else if (tool === 'ellipse') {
+			const angle = t * Math.PI * 2
+			points.push([(ax + bx) / 2 + Math.cos(angle) * (bx - ax) / 2, (ay + by) / 2 + Math.sin(angle) * (by - ay) / 2])
+		} else {
+			// A line or an arrow, short of the head
+			points.push([ax + (bx - ax) * t * 0.9, ay + (by - ay) * t * 0.9])
+		}
+	}
+	return points
+}
+
+/**
+ * Whether a pixel near a point of the small copy of the frame has a colour
+ *
+ * @param data - RGBA of the small copy
+ * @param width - Its width
+ * @param height - Its height
+ * @param x - 0…1
+ * @param y - 0…1
+ * @param color - The colour
+ */
+function matchesAround(data: Uint8ClampedArray, width: number, height: number, x: number, y: number, color: [number, number, number]) {
+	const cx = Math.round(x * width)
+	const cy = Math.round(y * height)
+	for (let dy = -1; dy <= 1; dy++) {
+		for (let dx = -1; dx <= 1; dx++) {
+			const px = cx + dx
+			const py = cy + dy
+			if (px < 0 || py < 0 || px >= width || py >= height) {
+				continue
+			}
+			const i = (py * width + px) * 4
+			if (distance([data[i]!, data[i + 1]!, data[i + 2]!], color) < MATCH_DISTANCE) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+/**
  * @param color - #rrggbb
  */
 function hexToRgb(color: string): [number, number, number] {
@@ -187,13 +250,38 @@ function distance(a: [number, number, number], b: [number, number, number]) {
 	return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 }
 
-type Cover = { image: HTMLCanvasElement, x0: number, y0: number, x1: number, y1: number }
+/** Extra width of the cut-out around a copy of the shape, in pixels of the video: the codec blurs edges */
+const CUT_MARGIN = 8
+
+type Cover = {
+	/** The video without the shape: kept up to date wherever no copy of the shape is */
+	background: HTMLCanvasElement
+	mask: HTMLCanvasElement
+	scratch: HTMLCanvasElement
+	/** A small copy of the video, read on the CPU */
+	detect: HTMLCanvasElement
+	/** Every position of the shape while it was dragged, with when it was drawn */
+	versions: { p: number[], at: number }[]
+}
+
+/**
+ * @param width - Pixels
+ * @param height - Pixels
+ */
+function makeCanvas(width: number, height: number) {
+	const canvas = document.createElement('canvas')
+	canvas.width = width
+	canvas.height = height
+	return canvas
+}
 
 /**
  * While a shape is dragged, the video shows it a moment behind the pointer: one rectangle
- * following the other. The area the shape has covered so far is painted over with how the video
- * looked when the drag started, and the shape as it is now goes on top. Once the video shows the
- * shape where it was let go, the cover goes and the video takes over.
+ * following the other. The copies the video may be showing are known exactly - they were drawn
+ * here - so only they are cut out: thin bands along their lines, filled with the video as it
+ * was there without the shape. Everything else stays live video, movement under the shape
+ * included. The shape as it is now goes on top. Once the video shows the shape where it was let
+ * go, the cut-out goes and the video takes over.
  */
 export class ShapeCovers {
 	private readonly covers = new Map<number, Cover>()
@@ -201,7 +289,7 @@ export class ShapeCovers {
 	constructor(private readonly video: HTMLVideoElement) {}
 
 	/**
-	 * A shape starts being dragged: remember how the video looks now
+	 * A shape starts being dragged: the video has no copy of it yet
 	 *
 	 * @param id - Its stroke id
 	 */
@@ -210,50 +298,150 @@ export class ShapeCovers {
 		if (!videoWidth || !videoHeight) {
 			return
 		}
-		const image = document.createElement('canvas')
-		image.width = videoWidth
-		image.height = videoHeight
+		const background = makeCanvas(videoWidth, videoHeight)
 		try {
-			image.getContext('2d')!.drawImage(this.video, 0, 0)
+			background.getContext('2d')!.drawImage(this.video, 0, 0, videoWidth, videoHeight)
 		} catch {
 			return
 		}
-		this.covers.set(id, { image, x0: 1, y0: 1, x1: 0, y1: 0 })
+		const detect = makeCanvas(DETECT_WIDTH, Math.round(DETECT_WIDTH * videoHeight / videoWidth))
+		this.covers.set(id, { background, mask: makeCanvas(videoWidth, videoHeight), scratch: makeCanvas(videoWidth, videoHeight), detect, versions: [] })
 	}
 
 	/**
-	 * Paint the cover of a shape, grown by where the shape is now
+	 * Cut the copies of a shape the video may be showing out of the video
 	 *
 	 * @param ctx - Context of the layer, translated to the frame
 	 * @param entry - The own shape
 	 * @param width - Frame width on the screen
 	 * @param height - Frame height on the screen
+	 * @param delay - How long the video takes, in ms
 	 */
-	paint(ctx: CanvasRenderingContext2D, entry: SceneEntry, width: number, height: number) {
+	paint(ctx: CanvasRenderingContext2D, entry: SceneEntry, width: number, height: number, delay: number) {
 		const cover = this.covers.get(entry.stroke.id)
 		if (!cover) {
 			return
 		}
-		const p = entry.stroke.p
-		for (let i = 0; i + 1 < p.length; i += 2) {
-			cover.x0 = Math.min(cover.x0, p[i]! / COORD_MAX)
-			cover.x1 = Math.max(cover.x1, p[i]! / COORD_MAX)
-			cover.y0 = Math.min(cover.y0, p[i + 1]! / COORD_MAX)
-			cover.y1 = Math.max(cover.y1, p[i + 1]! / COORD_MAX)
+		const now = performance.now()
+		const last = cover.versions[cover.versions.length - 1]
+		if (!last || last.p.join() !== entry.stroke.p.join()) {
+			cover.versions.push({ p: entry.stroke.p, at: now })
 		}
-		// The line and an arrowhead reach beyond the points
-		const lineWidth = entry.stroke.w / 1000 * height
-		const margin = Math.max(lineWidth * 4, height * 0.012) + lineWidth + 2
-		const left = Math.max(cover.x0 * width - margin, 0)
-		const top = Math.max(cover.y0 * height - margin, 0)
-		const right = Math.min(cover.x1 * width + margin, width)
-		const bottom = Math.min(cover.y1 * height + margin, height)
-		if (right <= left || bottom <= top) {
+
+		// Copies older than the video's delay plus some slack are not in it any more
+		const since = now - delay - MARGIN - CUT_SLACK
+		let first = cover.versions.findIndex((version) => version.at >= since)
+		first = first === -1 ? cover.versions.length - 1 : Math.max(first - 1, 0)
+		cover.versions.splice(0, first)
+		const shown = this.findShown(cover, entry, now - delay)
+
+		const { background, mask, scratch } = cover
+		const w = mask.width
+		const h = mask.height
+		const maskCtx = mask.getContext('2d')!
+		maskCtx.clearRect(0, 0, w, h)
+		const wider = entry.stroke.w + CUT_MARGIN / h * 1000
+		for (const version of shown) {
+			paintStroke(maskCtx, { stroke: { ...entry.stroke, p: version.p, w: wider, c: '#000000' } }, w, h, now)
+		}
+		// Where the shape is now, the copy in the video lies under it anyway, painted on top: no
+		// need to cut there. The sides a rectangle keeps while dragged stay live video.
+		// As wide as the cut: narrower, the sides kept while dragging would show stale slivers
+		// along them; this way at most the end of another copy shows a pixel or two at a corner
+		maskCtx.globalCompositeOperation = 'destination-out'
+		paintStroke(maskCtx, { stroke: { ...entry.stroke, w: wider, c: '#000000' } }, w, h, now)
+		maskCtx.globalCompositeOperation = 'source-over'
+
+		// The background takes the video wherever no copy can be
+		const scratchCtx = scratch.getContext('2d')!
+		scratchCtx.globalCompositeOperation = 'source-over'
+		scratchCtx.clearRect(0, 0, w, h)
+		try {
+			scratchCtx.drawImage(this.video, 0, 0, w, h)
+		} catch {
 			return
 		}
-		const sx = cover.image.width / width
-		const sy = cover.image.height / height
-		ctx.drawImage(cover.image, left * sx, top * sy, (right - left) * sx, (bottom - top) * sy, left, top, right - left, bottom - top)
+		scratchCtx.globalCompositeOperation = 'destination-out'
+		scratchCtx.drawImage(mask, 0, 0)
+		background.getContext('2d')!.drawImage(scratch, 0, 0)
+
+		// The bands along the copies, from the background
+		scratchCtx.globalCompositeOperation = 'source-over'
+		scratchCtx.clearRect(0, 0, w, h)
+		scratchCtx.drawImage(background, 0, 0)
+		scratchCtx.globalCompositeOperation = 'destination-in'
+		scratchCtx.drawImage(mask, 0, 0)
+		scratchCtx.globalCompositeOperation = 'source-over'
+		ctx.drawImage(scratch, 0, 0, w, h, 0, 0, width, height)
+	}
+
+	/**
+	 * The copies of the shape the video shows now. Each copy is looked for along its line, at
+	 * points no other copy passes through, in a small copy of the current frame. When none is
+	 * found - the background has the shape's colour, or the frame is too blurred - the copies
+	 * around the time the video should be showing are taken.
+	 *
+	 * @param cover - The cover
+	 * @param entry - The shape
+	 * @param expected - When the copy the video should show was drawn
+	 */
+	private findShown(cover: Cover, entry: SceneEntry, expected: number) {
+		const { versions, detect } = cover
+		const ctx = detect.getContext('2d', { willReadFrequently: true })!
+		let data: Uint8ClampedArray | null = null
+		try {
+			ctx.drawImage(this.video, 0, 0, detect.width, detect.height)
+			data = ctx.getImageData(0, 0, detect.width, detect.height).data
+		} catch {
+			// Taken by time below
+		}
+		const color = hexToRgb(entry.stroke.c)
+		const aspect = detect.width / detect.height
+		// Two pixels of the small copy around a line
+		const tolerance = 2 / detect.height
+		const found = new Set<number>()
+		if (data) {
+			versions.forEach((version, index) => {
+				const stroke = { ...entry.stroke, p: version.p }
+				let checked = 0
+				let matched = 0
+				for (const [x, y] of outlinePoints(stroke.p, stroke.k)) {
+					const others = versions.some((other, i) => i !== index && hitsStroke({ ...entry.stroke, p: other.p }, x, y, aspect, tolerance * 2))
+					if (others) {
+						continue
+					}
+					checked++
+					if (matchesAround(data!, detect.width, detect.height, x, y, color)) {
+						matched++
+					}
+				}
+				if (checked >= 3 && matched / checked >= 0.5) {
+					found.add(index)
+				}
+			})
+		}
+		if (!found.size) {
+			versions.forEach((version, index) => {
+				if (Math.abs(version.at - expected) <= 250) {
+					found.add(index)
+				}
+			})
+			// The one the video showed while the pointer stood still
+			const before = versions.findLastIndex((version) => version.at <= expected)
+			if (before !== -1) {
+				found.add(before)
+			}
+		}
+		// And their neighbours: the next frame may already show the next copy
+		const withNeighbours = new Set<number>()
+		for (const index of found) {
+			for (const i of [index - 1, index, index + 1]) {
+				if (i >= 0 && i < versions.length) {
+					withNeighbours.add(i)
+				}
+			}
+		}
+		return [...withNeighbours].map((index) => versions[index]!)
 	}
 
 	/**

@@ -354,7 +354,7 @@ function paintEcho() {
 		}
 		const part = echoPart(entry, now, delay)
 		if (part) {
-			shapeCovers?.paint(ctx, entry, frame.width, frame.height)
+			shapeCovers?.paint(ctx, entry, frame.width, frame.height, delay)
 			paintStroke(ctx, part, frame.width, frame.height, now)
 			pending = true
 		} else {
