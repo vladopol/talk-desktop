@@ -16,6 +16,7 @@ import { LIMITS, PATH_TOOLS, TOOLS } from '../protocol.ts'
 import { paintStroke, strokeBounds, strokeKey } from '../scene.ts'
 import { echoPart, isNewerThanVideo, ShapeCovers, VideoDelay } from './echo.ts'
 import { COLORS, DEFAULT_COLORS, hasColor, LASER_COLOR, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES } from './tools.ts'
+import { VideoTap } from './videoTap.ts'
 
 /*
  * Over the big screen share of another participant: the surface to draw on, the drawer's own
@@ -30,6 +31,8 @@ const props = defineProps<{
 	setControlled: (controlled: boolean) => void
 	/** The mount point in the call's top bar, when the call shows one */
 	toolbarSlot: ShallowRef<HTMLElement | null>
+	/** The name of a participant as the presenter shows it next to their strokes, or '' */
+	nameOf: (sessionId: string) => string
 }>()
 
 /** In the call's top bar the toolbar covers nothing of the screen; without one it floats over it */
@@ -96,7 +99,11 @@ const canClear = computed(() => {
 	return false
 })
 
-/** How long the video takes, and the covers of shapes being dragged: see echo.ts */
+/**
+ * The pixels of the video, read in a worker; how long the video takes, and the covers of shapes
+ * being dragged: see videoTap.ts and echo.ts
+ */
+let videoTap: VideoTap | null = null
 let videoDelay: VideoDelay | null = null
 let shapeCovers: ShapeCovers | null = null
 
@@ -109,6 +116,10 @@ watch(drawing, (value) => {
 	if (value) {
 		tool.value = tool.value === 'cursor' ? 'pen' : tool.value
 		nextTick(placeToolbar)
+	} else {
+		// Nothing to measure or cover: the worker stops reading the video
+		shapeCovers?.clear()
+		videoTap?.stop()
 	}
 }, { immediate: true })
 watch(topBar, () => nextTick(placeToolbar))
@@ -133,10 +144,10 @@ function frameRect() {
  * @param event - A pointer event
  * @param event.clientX - Position in the window
  * @param event.clientY - Position in the window
+ * @param frame - The frame on the screen, when it is known already
  * @return The position in the frame, 0…1, and whether it is inside of it
  */
-function toFrame(event: { clientX: number, clientY: number }) {
-	const frame = frameRect()
+function toFrame(event: { clientX: number, clientY: number }, frame = frameRect()) {
 	if (!frame) {
 		return null
 	}
@@ -283,10 +294,12 @@ function onPointerMove(event: PointerEvent) {
 	if (!isPainting.value) {
 		return
 	}
-	// The points the browser merged into this event, for a smooth line on a slow frame
+	// The points the browser merged into this event, for a smooth line on a slow frame. The frame
+	// is measured once: a layout read for each of them may lay the whole page out again.
 	const events = event.getCoalescedEvents?.() ?? [event]
+	const frame = frameRect()
 	for (const item of events.length ? events : [event]) {
-		const point = toFrame(item)
+		const point = toFrame(item, frame)
 		if (!point) {
 			continue
 		}
@@ -547,8 +560,9 @@ const resizeObserver = new ResizeObserver(() => {
 })
 
 onMounted(() => {
-	videoDelay = new VideoDelay(props.video)
-	shapeCovers = new ShapeCovers(props.video)
+	videoTap = new VideoTap(props.video)
+	videoDelay = new VideoDelay(videoTap)
+	shapeCovers = new ShapeCovers(props.video, videoTap, props.nameOf)
 	props.viewer.setPresenter(props.presenter)
 	resizeObserver.observe(props.video)
 	if (root.value) {
@@ -558,10 +572,11 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-	videoDelay?.destroy()
 	videoDelay = null
 	shapeCovers?.clear()
 	shapeCovers = null
+	videoTap?.stop()
+	videoTap = null
 	resizeObserver.disconnect()
 	window.removeEventListener('keydown', onKeyDown)
 	if (frameRequest !== null) {

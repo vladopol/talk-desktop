@@ -149,25 +149,36 @@ The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signal
 - **What is shown over the video** (`talk/echo.ts`). The video shows the strokes after the
   round trip through the presenter and the encoder. Drawing without seeing the line is not
   possible, so the newest part of the drawer's own stroke is painted over the video: only the
-  points younger than the video's delay (plus 120 ms). The rest is left to the video. The two
+  points younger than the video's delay (plus 200 ms). The rest is left to the video. The two
   parts join at the last point the video shows, and nothing is there twice. Other people's
   strokes come only through the video.
   - build-an-1 painted the whole own stroke for 1.5 s instead. In the test call the copy over
     the video and the one in the video, a moment behind it, showed as a doubled line.
-  - **Measuring the delay.** While a pen line is drawn, the colour of the video under its newest
-    point is watched frame by frame (`requestVideoFrameCallback`, 3×3 pixels) until it turns
-    into the line's colour. The time it took goes into a running average, 600 ms before the
-    first measurement, clamped to 100…3000 ms. A point over a background of a similar colour
-    is not used. The highlighter and the laser are not used either: their colour in the video
-    is not their own.
+  - **Measuring the delay.** The colour of the video under a point just drawn is watched frame
+    by frame (3×3 pixels) until it turns into the stroke's colour. The point is the newest one
+    of a pen or laser line, or the corner a rectangle, line or arrow is dragged from, which
+    stays where it is. A probe starts at most every 250 ms. The delay is the longest of the
+    last 5 measurements, 600 ms before the first one, clamped to 100…3000 ms. A point whose
+    background has a colour like the stroke's is not used. Neither are the highlighter, whose
+    colour in the video is not its own, the ellipse and text.
+  - **No pixels are read on the main thread** (`talk/videoTap.ts`). Reading a pixel of a
+    `<video>` there makes Chromium copy the whole frame out of the decoder or the GPU first:
+    6 ms for 1080p, 15 to 25 ms for a Retina screen, and up to 230 ms while the GPU is busy
+    (measured in Electron 44, see [Measurements](#measurements)). Each probe and each frame of
+    a dragged shape stuttered, so drawing lagged until build-an-7. A worker gets the decoded
+    frames of a clone of the video's track instead (`MediaStreamTrackProcessor`), and reads only
+    what it needs: a 3×3 rect with `VideoFrame.copyTo` for a probe, a 640 px copy for the
+    shapes. It runs while the drawing mode is on. The newest frame is kept: it tells what is
+    under a probe before the stroke comes, also on a still screen that sends a frame a second.
   - **Shapes** are painted into the video while they are dragged, so that everyone sees them
     grow. For the drawer, the video shows the shape a moment behind the pointer: one rectangle
     following the other. The single video is the same for everyone, so the lagging copy cannot
     be kept out of it for the drawer alone. It is cut out on the drawer's side instead
     (`ShapeCovers` in `echo.ts`):
     - Every position of the shape while it is dragged is kept. The ones the video shows now are
-      found in a small copy of the current frame (640 px wide): at 16 points along each copy's
-      line, those no other copy passes through, does the frame have the shape's colour?
+      found by the worker, on each new frame, in a small copy of it (640 px wide): at 16 points
+      along each copy's line, those no other copy passes near, does the frame have the shape's
+      colour? Which copies pass near a pixel is kept in a grid, updated as copies come and go.
       Without a match, the copies around the measured delay are taken. Their neighbours are
       always added.
     - Only thin bands along those copies are cut out (the line plus 8 video pixels). The band of
@@ -176,6 +187,14 @@ The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signal
     - The bands are filled from a background kept up to date from the video, wherever no copy
       can be, on every frame. Movement on the shared screen stays visible everywhere but in
       those bands, and there it is a few frames old.
+    - "No copy can be" means none of the kept copies, not only the ones found in the frame.
+      Until build-an-7 it was the found ones only. The video also shows positions between the
+      kept ones, and the copies found are not always right. A copy the background took in then
+      showed in the bands later, as stripes along the way a moved stroke took.
+    - The author's name next to each copy is cut out with it, as the presenter paints it
+      (`labelBox` in `scene.ts`, 15 % wider for another system's font). Kept in the background,
+      old names showed along the way of a dragged rectangle. The drawer takes the names from
+      the call's participants, the own one from the account.
     - Once the video shows the shape where it was let go, nothing is cut out any more.
     - Earlier versions:
       - build-an-2 kept dragged shapes out of the video, so they appeared out of nowhere for
@@ -396,6 +415,20 @@ The loopback test also checked that:
 - a red stroke arrives in the received video and disappears after a clear;
 - a still screen is sent again about once a second;
 - `ended` reaches the generated track when the source ends.
+
+**Reading pixels of the received video** on the drawer's main thread, 1080p, Electron 44 on a
+Mac (median of 15, worst in brackets):
+
+| How | Main thread |
+|---|---|
+| `drawImage` of the video into a 3×3 canvas, `getImageData` (build-an-7) | 6.3 ms (18 ms) |
+| The same into a 256×256 canvas on the GPU | 5.6 ms (6.6 ms) |
+| `new VideoFrame(video)`, `copyTo` of 4×4 pixels | 1.6 ms (4.9 ms) |
+| `drawImage` of the video into a GPU canvas, nothing read back | 0.2 ms |
+
+At a Retina size (3024×1964) the first one took 14 ms (23 ms), and up to 230 ms while the laser
+kept the GPU busy. In a worker fed by `MediaStreamTrackProcessor` the frames come as I420 in
+memory, and `copyTo` of a few pixels in RGBA costs next to nothing there.
 
 The protocol was run between one presenter and three drawers over a fake signaling, and these
 cases passed:

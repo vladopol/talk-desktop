@@ -12,6 +12,7 @@ import type { AttachOptions, SpreedParticipant } from '../../remote-control/talk
 import type { MountScreenOptions } from '../../remote-control/talk/index.ts'
 import type { AnPeer } from './viewer.ts'
 
+import { getCurrentUser } from '@nextcloud/auth'
 import { createApp, reactive, shallowRef } from 'vue'
 import { Scene } from '../scene.ts'
 import { AnnotationCapture } from './capture.ts'
@@ -135,6 +136,23 @@ function attach(options: AttachOptions) {
 	helloEveryone()
 }
 
+/**
+ * The name the presenter shows next to the strokes of a participant, see Host.nameOf. The own
+ * session is not in the call's participants: Talk Desktop is always logged in as a user.
+ *
+ * @param sessionId - Signaling session id
+ */
+function nameOf(sessionId: string) {
+	if (!connection) {
+		return ''
+	}
+	if (sessionId === connection.viewer.sessionId) {
+		return getCurrentUser()?.displayName ?? ''
+	}
+	const attributes = connection.options.callParticipantCollection.get(sessionId)?.attributes
+	return attributes?.name || attributes?.actorId || ''
+}
+
 /** The mount point in the call's top bar where the toolbar goes, if the call shows one */
 const toolbarSlot = shallowRef<HTMLElement | null>(null)
 
@@ -176,6 +194,7 @@ function mountScreen(options: MountScreenOptions): () => void {
 			video: options.video,
 			setControlled: options.setControlled,
 			toolbarSlot,
+			nameOf,
 		})
 		app.mount(element)
 	})

@@ -401,8 +401,6 @@ export function paintStroke(ctx: Context2D, entry: Pick<SceneEntry, 'stroke' | '
 			ctx.lineCap = 'butt'
 			break
 		case 'laser':
-			ctx.shadowColor = stroke.c
-			ctx.shadowBlur = lineWidth * 2
 			paintLaser(ctx, p, entry.times ?? [], sx, sy, lineWidth, now)
 			ctx.restore()
 			return
@@ -488,6 +486,13 @@ export function paintStroke(ctx: Context2D, entry: Pick<SceneEntry, 'stroke' | '
 }
 
 /**
+ * The layers of a laser line, from the bottom: width and opacity of each, against the line. The
+ * wide faint ones are its glow. Not a blurred shadow: blurring each of a few hundred segments
+ * took longer than a frame lasts, on the drawer's screen and in the presenter's video.
+ */
+const LASER_LAYERS = [[3.5, 0.12], [2, 0.25], [1, 1]] as const
+
+/**
  * A laser line: each point lives LASER_TRAIL, so the line thins and fades from its tail
  * towards the pointer, like a trace
  *
@@ -507,36 +512,31 @@ function paintLaser(ctx: Context2D, p: number[], times: number[], sx: number, sy
 	while (first > 0 && life(first - 1) > 0) {
 		first--
 	}
-	if (count === 1 || first === count - 1) {
-		const remaining = life(count - 1)
-		if (remaining > 0) {
-			ctx.globalAlpha = remaining
-			ctx.beginPath()
-			ctx.arc(p[p.length - 2]! * sx, p[p.length - 1]! * sy, lineWidth * remaining / 2, 0, Math.PI * 2)
-			ctx.fill()
-		}
-		return
-	}
+	const head = life(count - 1)
 	// Flat ends: round ones overlap at every joint, and the overlaps of a translucent line show
 	// as beads along it. The points are a few pixels apart, so the joints show no gaps.
 	ctx.lineCap = 'butt'
-	for (let i = first; i + 1 < count; i++) {
-		const remaining = life(i + 1)
-		if (remaining <= 0) {
-			continue
+	for (const [scale, opacity] of LASER_LAYERS) {
+		for (let i = first; i + 1 < count; i++) {
+			const remaining = life(i + 1)
+			if (remaining <= 0) {
+				continue
+			}
+			ctx.globalAlpha = remaining * opacity
+			ctx.lineWidth = Math.max(lineWidth * remaining * scale, 0.5)
+			ctx.beginPath()
+			ctx.moveTo(p[i * 2]! * sx, p[i * 2 + 1]! * sy)
+			ctx.lineTo(p[i * 2 + 2]! * sx, p[i * 2 + 3]! * sy)
+			ctx.stroke()
 		}
-		ctx.globalAlpha = remaining
-		ctx.lineWidth = Math.max(lineWidth * remaining, 0.5)
-		ctx.beginPath()
-		ctx.moveTo(p[i * 2]! * sx, p[i * 2 + 1]! * sy)
-		ctx.lineTo(p[i * 2 + 2]! * sx, p[i * 2 + 3]! * sy)
-		ctx.stroke()
+		// The head, round under the pointer
+		if (head > 0) {
+			ctx.globalAlpha = head * opacity
+			ctx.beginPath()
+			ctx.arc(p[p.length - 2]! * sx, p[p.length - 1]! * sy, lineWidth * head * scale / 2, 0, Math.PI * 2)
+			ctx.fill()
+		}
 	}
-	// The head, round under the pointer
-	ctx.globalAlpha = life(count - 1)
-	ctx.beginPath()
-	ctx.arc(p[p.length - 2]! * sx, p[p.length - 1]! * sy, lineWidth * life(count - 1) / 2, 0, Math.PI * 2)
-	ctx.fill()
 }
 
 /**
@@ -628,6 +628,37 @@ function labelAlpha(scene: Scene, entry: SceneEntry, now: number) {
 }
 
 /**
+ * Where the author's name goes next to a stroke: below right of where the pointer is, the end
+ * of a path or the dragged corner of a shape, kept inside the frame. Sets the font of the
+ * context.
+ *
+ * @param ctx - Canvas context, its size is the frame's
+ * @param name - The author's name
+ * @param stroke - The stroke
+ * @param width - Frame width in pixels
+ * @param height - Frame height in pixels
+ */
+export function labelBox(ctx: Context2D, name: string, stroke: AnStroke, width: number, height: number) {
+	const p = stroke.p
+	const index = PATH_TOOLS.has(stroke.k) ? p.length - 2 : stroke.k === 'text' ? 0 : 2
+	const size = Math.max(Math.round(height * 0.016), 11)
+	const padding = size * 0.4
+	const text = name.slice(0, 40)
+	ctx.font = `600 ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`
+	const boxWidth = ctx.measureText(text).width + padding * 2
+	const boxHeight = size + padding * 2
+	const offset = Math.max(stroke.w / 1000 * height, 4) + 6
+	return {
+		x: Math.min(Math.max(p[index]! / COORD_MAX * width + offset, 0), width - boxWidth),
+		y: Math.min(Math.max(p[index + 1]! / COORD_MAX * height + offset, 0), height - boxHeight),
+		width: boxWidth,
+		height: boxHeight,
+		text,
+		padding,
+	}
+}
+
+/**
  * The author's name next to the end of a stroke being drawn
  *
  * @param ctx - Canvas context, its size is the frame's
@@ -643,28 +674,16 @@ function paintLabel(ctx: Context2D, scene: Scene, entry: SceneEntry, width: numb
 		return
 	}
 	const { stroke } = entry
-	const p = stroke.p
-	// Where the pointer is: the end of a path, the dragged corner of a shape
-	const index = PATH_TOOLS.has(stroke.k) ? p.length - 2 : stroke.k === 'text' ? 0 : 2
-	const size = Math.max(Math.round(height * 0.016), 11)
-	const padding = size * 0.4
 	ctx.save()
 	ctx.globalAlpha = alpha
-	ctx.font = `600 ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`
+	const box = labelBox(ctx, scene.names.get(entry.author)!, stroke, width, height)
 	ctx.textBaseline = 'middle'
-	const name = scene.names.get(entry.author)!.slice(0, 40)
-	const boxWidth = ctx.measureText(name).width + padding * 2
-	const boxHeight = size + padding * 2
-	// Below right of the point, kept inside the frame
-	const offset = Math.max(stroke.w / 1000 * height, 4) + 6
-	const x = Math.min(Math.max(p[index]! / COORD_MAX * width + offset, 0), width - boxWidth)
-	const y = Math.min(Math.max(p[index + 1]! / COORD_MAX * height + offset, 0), height - boxHeight)
 	ctx.fillStyle = stroke.c
 	ctx.beginPath()
-	ctx.roundRect(x, y, boxWidth, boxHeight, boxHeight / 3)
+	ctx.roundRect(box.x, box.y, box.width, box.height, box.height / 3)
 	ctx.fill()
 	ctx.fillStyle = isDark(stroke.c) ? '#ffffff' : '#000000'
-	ctx.fillText(name, x + padding, y + boxHeight / 2)
+	ctx.fillText(box.text, box.x + box.padding, box.y + box.height / 2)
 	ctx.restore()
 }
 
