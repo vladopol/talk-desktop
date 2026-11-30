@@ -7,6 +7,7 @@
  * Reads the pixels of the screen share the drawer sees, off the main thread: see videoTap.ts.
  * Gets every decoded frame of a clone of the video's track, and on each one:
  * - checks the point of a probe: when does the video show a new point of the own stroke;
+ * - finds up to which point it shows the own strokes being drawn;
  * - looks for the copies of the shapes being dragged that this frame shows.
  */
 
@@ -21,12 +22,23 @@ type Rgb = [number, number, number]
 const MATCH_DISTANCE = 80
 /** The background under a probe must differ this much from the stroke, or it proves nothing */
 const CONTRAST_DISTANCE = 140
+/**
+ * A probe found in a frame that came this long after the one before is not taken: it tells how
+ * long the video stood still, not how long it takes when it runs
+ */
+const STILL_GAP = 150
 /** Width of the small copy of the frame the copies of a shape are looked for in */
 const DETECT_WIDTH = 640
 /** Points looked at along a copy */
 const DETECT_POINTS = 16
 /** A point counts as passed by another copy this close to its line, in pixels of the small copy */
 const NEAR = 4
+/** Points of a followed stroke looked at in one copy of a part of the frame */
+const FOLLOW_CHUNK = 48
+/** At most this many points of a followed stroke are taken in one frame */
+const FOLLOW_MAX = 480
+/** Points missed in a row before the line in the video is taken to end there: the codec may blur one */
+const FOLLOW_GAP = 3
 
 const scope = self as unknown as {
 	postMessage: (message: TapReply) => void
@@ -43,6 +55,9 @@ type Probe = {
 	/** What is under the point before the stroke: not looked at, being looked at, looked at */
 	background: 'unknown' | 'checking' | 'checked'
 }
+
+/** An own stroke being drawn, and how many of its points the video shows */
+type Follow = { color: Rgb, p: number[], shown: number }
 
 type Version = {
 	id: number
@@ -68,7 +83,10 @@ let reader: ReadableStreamDefaultReader<VideoFrame> | null = null
 /** The newest frame: what is under a probe before the stroke comes */
 let latest: VideoFrame | null = null
 let probe: Probe | null = null
+/** When the frame before the current one came, ms since the epoch */
+let previousAt = 0
 const covers = new Map<string, Cover>()
+const follows = new Map<string, Follow>()
 /** Whether copyTo can convert to RGBA; otherwise a canvas does */
 let copyToRgba = true
 let pixelCanvas: OffscreenCanvasRenderingContext2D | null = null
@@ -103,10 +121,12 @@ async function pump(readable: ReadableStream<VideoFrame>) {
 			const at = epochNow()
 			try {
 				await checkProbe(frame, at)
+				await checkFollows(frame)
 				checkCovers(frame, at)
 			} finally {
 				latest?.close()
 				latest = frame
+				previousAt = at
 			}
 		}
 	} catch {
@@ -115,7 +135,90 @@ async function pump(readable: ReadableStream<VideoFrame>) {
 }
 
 /**
- * The pixel around a point that is closest to a colour: a thin line may fall between pixels
+ * The pixels of a part of a frame, RGBA
+ *
+ * @param frame - A frame
+ * @param rect - The part, in its pixels, inside its visible rect
+ * @param rect.x - Left
+ * @param rect.y - Top
+ * @param rect.width - Width
+ * @param rect.height - Height
+ */
+async function readRegion(frame: VideoFrame, rect: { x: number, y: number, width: number, height: number }): Promise<Uint8Array | Uint8ClampedArray | null> {
+	try {
+		if (copyToRgba) {
+			const options = { rect, format: 'RGBA', colorSpace: 'srgb' } as VideoFrameCopyToOptions
+			const data = new Uint8Array(frame.allocationSize(options))
+			await frame.copyTo(data, options)
+			return data
+		}
+		if (pixelCanvas?.canvas.width !== rect.width || pixelCanvas.canvas.height !== rect.height) {
+			pixelCanvas = new OffscreenCanvas(rect.width, rect.height).getContext('2d', { willReadFrequently: true })
+		}
+		pixelCanvas!.drawImage(frame, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height)
+		return pixelCanvas!.getImageData(0, 0, rect.width, rect.height).data
+	} catch {
+		if (copyToRgba) {
+			// An older engine: the canvas reads the whole frame, but in this worker
+			copyToRgba = false
+			return readRegion(frame, rect)
+		}
+		return null
+	}
+}
+
+/**
+ * The pixel of a region around a point that is closest to a colour: a thin line may fall
+ * between pixels
+ *
+ * @param data - RGBA of the region
+ * @param width - Its width
+ * @param height - Its height
+ * @param x - Pixel in the region
+ * @param y - Pixel in the region
+ * @param color - The colour looked for
+ */
+function closestAround(data: Uint8Array | Uint8ClampedArray, width: number, height: number, x: number, y: number, color: Rgb): Rgb | null {
+	let best: Rgb | null = null
+	for (let py = Math.max(y - 1, 0); py <= Math.min(y + 1, height - 1); py++) {
+		for (let px = Math.max(x - 1, 0); px <= Math.min(x + 1, width - 1); px++) {
+			const i = (py * width + px) * 4
+			const pixel: Rgb = [data[i]!, data[i + 1]!, data[i + 2]!]
+			if (!best || distance(pixel, color) < distance(best, color)) {
+				best = pixel
+			}
+		}
+	}
+	return best
+}
+
+/**
+ * The part of a frame around points, aligned for subsampled formats
+ *
+ * @param visible - The visible rect of the frame
+ * @param points - Pixels of the frame
+ * @param margin - Pixels around them
+ */
+function regionAround(visible: DOMRectReadOnly, points: [number, number][], margin: number) {
+	let x0 = Infinity
+	let y0 = Infinity
+	let x1 = -Infinity
+	let y1 = -Infinity
+	for (const [x, y] of points) {
+		x0 = Math.min(x0, x)
+		y0 = Math.min(y0, y)
+		x1 = Math.max(x1, x)
+		y1 = Math.max(y1, y)
+	}
+	const left = Math.max(Math.floor((x0 - margin - visible.x) / 2) * 2 + visible.x, visible.x)
+	const top = Math.max(Math.floor((y0 - margin - visible.y) / 2) * 2 + visible.y, visible.y)
+	const right = Math.min(Math.ceil((x1 + margin + 1 - visible.x) / 2) * 2 + visible.x, visible.x + visible.width)
+	const bottom = Math.min(Math.ceil((y1 + margin + 1 - visible.y) / 2) * 2 + visible.y, visible.y + visible.height)
+	return { x: left, y: top, width: Math.max(right - left, 0), height: Math.max(bottom - top, 0) }
+}
+
+/**
+ * The pixel around a point that is closest to a colour
  *
  * @param frame - A frame
  * @param x - 0…1 across it
@@ -127,35 +230,11 @@ async function sample(frame: VideoFrame, x: number, y: number, color: Rgb): Prom
 	if (!visible || visible.width < 3 || visible.height < 3) {
 		return null
 	}
-	const left = Math.min(Math.max(Math.round(visible.x + x * visible.width) - 1, visible.x), visible.x + visible.width - 3)
-	const top = Math.min(Math.max(Math.round(visible.y + y * visible.height) - 1, visible.y), visible.y + visible.height - 3)
-	let data: Uint8ClampedArray | Uint8Array
-	try {
-		if (copyToRgba) {
-			const options = { rect: { x: left, y: top, width: 3, height: 3 }, format: 'RGBA', colorSpace: 'srgb' } as VideoFrameCopyToOptions
-			data = new Uint8Array(frame.allocationSize(options))
-			await frame.copyTo(data, options)
-		} else {
-			pixelCanvas ??= new OffscreenCanvas(3, 3).getContext('2d', { willReadFrequently: true })
-			pixelCanvas!.drawImage(frame, left, top, 3, 3, 0, 0, 3, 3)
-			data = pixelCanvas!.getImageData(0, 0, 3, 3).data
-		}
-	} catch {
-		if (copyToRgba) {
-			// An older engine: the canvas reads the whole frame, but in this worker
-			copyToRgba = false
-			return sample(frame, x, y, color)
-		}
-		return null
-	}
-	let best: Rgb | null = null
-	for (let i = 0; i + 3 < data.length; i += 4) {
-		const pixel: Rgb = [data[i]!, data[i + 1]!, data[i + 2]!]
-		if (!best || distance(pixel, color) < distance(best, color)) {
-			best = pixel
-		}
-	}
-	return best
+	const px = Math.round(visible.x + x * visible.width)
+	const py = Math.round(visible.y + y * visible.height)
+	const rect = regionAround(visible, [[px, py]], 1)
+	const data = rect.width && rect.height ? await readRegion(frame, rect) : null
+	return data && closestAround(data, rect.width, rect.height, px - rect.x, py - rect.y, color)
 }
 
 /**
@@ -197,7 +276,7 @@ async function checkProbe(frame: VideoFrame, at: number) {
 		return
 	}
 	if (pixel && distance(pixel, current.color) < MATCH_DISTANCE) {
-		finishProbe(current, at)
+		finishProbe(current, at - previousAt > STILL_GAP ? null : at)
 	} else if (at - current.since > current.timeout) {
 		finishProbe(current, null)
 	}
@@ -212,6 +291,68 @@ function finishProbe(current: Probe, at: number | null) {
 		probe = null
 	}
 	scope.postMessage({ op: 'probed', id: current.id, at })
+}
+
+/**
+ * Where the line of a path passes by its point i, in 0…1: the presenter draws it through the
+ * midpoints between the points, see paintStroke, and to the last point
+ *
+ * @param p - Points of the path
+ * @param i - Index of a point
+ */
+function onLine(p: number[], i: number): [number, number] {
+	if (i === 0 || i * 2 + 3 >= p.length) {
+		return [p[i * 2]! / COORD_MAX, p[i * 2 + 1]! / COORD_MAX]
+	}
+	return [(p[i * 2]! + p[i * 2 + 2]!) / 2 / COORD_MAX, (p[i * 2 + 1]! + p[i * 2 + 3]!) / 2 / COORD_MAX]
+}
+
+/**
+ * Up to which point does this frame show each own stroke being drawn? The points after the
+ * last one shown are looked at in order: the presenter paints them in order.
+ *
+ * @param frame - A new frame
+ */
+async function checkFollows(frame: VideoFrame) {
+	const visible = frame.visibleRect
+	if (!follows.size || !visible) {
+		return
+	}
+	// Matched with the frame the video element shows, see VideoTap.presented
+	const rtp = (frame as VideoFrame & { metadata?: () => { rtpTimestamp?: number } }).metadata?.().rtpTimestamp ?? null
+	for (const [key, follow] of follows) {
+		const total = follow.p.length / 2
+		let shown = follow.shown
+		let index = shown
+		let misses = 0
+		while (index < total && index < follow.shown + FOLLOW_MAX && misses <= FOLLOW_GAP) {
+			const end = Math.min(index + FOLLOW_CHUNK, total)
+			const points: [number, number][] = []
+			for (let i = index; i < end; i++) {
+				const [x, y] = onLine(follow.p, i)
+				points.push([Math.round(visible.x + x * visible.width), Math.round(visible.y + y * visible.height)])
+			}
+			const rect = regionAround(visible, points, 2)
+			const data = rect.width && rect.height ? await readRegion(frame, rect) : null
+			if (!data) {
+				break
+			}
+			for (let i = 0; i < points.length && misses <= FOLLOW_GAP; i++) {
+				const pixel = closestAround(data, rect.width, rect.height, points[i]![0] - rect.x, points[i]![1] - rect.y, follow.color)
+				if (pixel && distance(pixel, follow.color) < MATCH_DISTANCE) {
+					shown = index + i + 1
+					misses = 0
+				} else {
+					misses++
+				}
+			}
+			index = end
+		}
+		if (shown > follow.shown && follows.get(key) === follow) {
+			follow.shown = shown
+			scope.postMessage({ op: 'shown', key, count: shown, rtp })
+		}
+	}
 }
 
 /**
@@ -457,6 +598,15 @@ scope.onmessage = ({ data: message }) => {
 		}
 		case 'uncover':
 			covers.delete(message.key)
+			break
+		case 'follow':
+			follows.set(message.key, { color: message.color, p: [], shown: 0 })
+			break
+		case 'points':
+			follows.get(message.key)?.p.push(...message.p)
+			break
+		case 'unfollow':
+			follows.delete(message.key)
 			break
 	}
 }

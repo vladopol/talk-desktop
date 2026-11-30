@@ -8,14 +8,20 @@
  * the presenter and the encoder; drawing without seeing the line is not possible, so the
  * newest part is painted over the video - and only that part: what the video shows already is
  * left to it, or the line would be there twice, one copy a little behind the other.
+ *
+ * What the video shows is found in its frames where it can be (a pen or laser line, see
+ * VideoTap.follow), otherwise it is reckoned by the time of the video: how long it takes, from
+ * the time of its newest frame. A video that stands still for seconds, as it does when the
+ * presenter's computer cannot keep up, takes nothing over meanwhile.
  * See ANNOTATIONS.md, "Viewer side".
  */
 
 import type { SceneEntry } from '../scene.ts'
-import type { Rgb, VideoTap } from './videoTap.ts'
+import type { VideoTap } from './videoTap.ts'
 
-import { COORD_MAX, PATH_TOOLS } from '../protocol.ts'
+import { COORD_MAX, LIMITS, PATH_TOOLS } from '../protocol.ts'
 import { labelBox, paintStroke, strokeKey } from '../scene.ts'
+import { hexToRgb } from './videoTap.ts'
 
 /** How long the video takes, before anything is measured */
 const DEFAULT_DELAY = 600
@@ -32,33 +38,54 @@ const PROBE_INTERVAL = 250
 const MEASUREMENTS = 5
 /** Copies drawn this long before the video's delay are still looked for in it */
 const CUT_SLACK = 500
+/** Whatever the video shows or not, the own copy of a change goes after this */
+const ECHO_LIMIT = 10_000
+/** The tools whose lines are followed in the video: the highlighter is translucent, its colour there is not its own */
+export const FOLLOWED_TOOLS: ReadonlySet<string> = new Set(['pen', 'laser'])
+
+/** When the video shows a change, reckoned by time */
+export type VideoTime = {
+	/** performance.now() */
+	now: number
+	/** performance.now() of the newest frame the video showed */
+	clock: number
+	/** How long the video takes, in ms */
+	delay: number
+}
 
 /**
- * Whether the video may still show a change made at a time
+ * Whether the video may still not show a change made at a time
  *
  * @param at - performance.now() of the change
- * @param now - performance.now()
- * @param delay - How long the video takes, in ms
+ * @param time - The time of the video
  */
-export const isNewerThanVideo = (at: number, now: number, delay: number) => now - at <= delay + MARGIN
+export const isNewerThanVideo = (at: number, time: VideoTime) => Math.min(time.clock, time.now) - at <= time.delay + MARGIN && time.now - at < ECHO_LIMIT
 
 /**
  * The part of an own stroke the video does not show yet, or null when it shows all of it
  *
  * @param entry - An own stroke
- * @param now - performance.now()
- * @param delay - How long the video takes, in ms
+ * @param time - The time of the video
+ * @param shown - How many points of a path the video shows, when they are followed in it
  */
-export function echoPart(entry: SceneEntry, now: number, delay: number): Pick<SceneEntry, 'stroke' | 'times'> | null {
-	const shownBefore = now - delay - MARGIN
+export function echoPart(entry: SceneEntry, time: VideoTime, shown?: number): Pick<SceneEntry, 'stroke' | 'times'> | null {
 	if (!PATH_TOOLS.has(entry.stroke.k) || !entry.times) {
 		// A shape goes into the video when it is let go, text when it is placed
-		return !entry.done || entry.changedAt > shownBefore ? entry : null
+		return !entry.done || isNewerThanVideo(entry.changedAt, time) ? entry : null
 	}
 	const times = entry.times
 	let first = times.length
-	while (first > 0 && times[first - 1]! > shownBefore) {
-		first--
+	if (shown === undefined) {
+		while (first > 0 && isNewerThanVideo(times[first - 1]!, time)) {
+			first--
+		}
+	} else {
+		first = Math.min(shown, times.length)
+	}
+	// Not waited for any longer: a laser's points are gone after their trail anyway
+	const limit = entry.stroke.k === 'laser' ? LIMITS.LASER_TRAIL : ECHO_LIMIT
+	while (first < times.length && time.now - times[first]! >= limit) {
+		first++
 	}
 	if (first === times.length) {
 		return null
@@ -140,14 +167,6 @@ export class VideoDelay {
 		// video fills it in later - a piece of line appearing on its own
 		this.delay = Math.max(...this.measurements)
 	}
-}
-
-/**
- * @param color - #rrggbb
- */
-function hexToRgb(color: string): Rgb {
-	const value = parseInt(color.slice(1), 16)
-	return [value >> 16, (value >> 8) & 0xff, value & 0xff]
 }
 
 /**
@@ -250,9 +269,9 @@ export class ShapeCovers {
 	 * @param entry - The own shape
 	 * @param width - Frame width on the screen
 	 * @param height - Frame height on the screen
-	 * @param delay - How long the video takes, in ms
+	 * @param time - The time of the video
 	 */
-	paint(ctx: CanvasRenderingContext2D, entry: SceneEntry, width: number, height: number, delay: number) {
+	paint(ctx: CanvasRenderingContext2D, entry: SceneEntry, width: number, height: number, time: VideoTime) {
 		const key = strokeKey(entry.author, entry.stroke.id)
 		const cover = this.covers.get(key)
 		if (!cover) {
@@ -262,7 +281,10 @@ export class ShapeCovers {
 			cover.tapped = true
 			this.tap.cover(key, hexToRgb(entry.stroke.c))
 		}
-		const now = performance.now()
+		const { now, delay } = time
+		// What the video shows is reckoned from its newest frame: while it stands still, the
+		// copies it showed then are still there
+		const clock = Math.min(time.clock, now)
 		const last = cover.versions[cover.versions.length - 1]
 		if (!last || !samePoints(last.p, entry.stroke.p)) {
 			const id = cover.nextId++
@@ -271,14 +293,14 @@ export class ShapeCovers {
 		}
 
 		// Copies older than the video's delay plus some slack are not in it any more
-		const since = now - delay - MARGIN - CUT_SLACK
+		const since = clock - delay - MARGIN - CUT_SLACK
 		let first = cover.versions.findIndex((version) => version.at >= since)
 		first = first === -1 ? cover.versions.length - 1 : Math.max(first - 1, 0)
 		if (first > 0) {
 			cover.versions.splice(0, first)
 			this.tap.forget(key, cover.versions[0]!.id)
 		}
-		const shown = this.findShown(cover, key, now - delay)
+		const shown = this.findShown(cover, key, clock - delay)
 
 		const { background, mask, scratch } = cover
 		const w = mask.width

@@ -14,7 +14,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AnnotationToolbar from './AnnotationToolbar.vue'
 import { LIMITS, PATH_TOOLS, TOOLS } from '../protocol.ts'
 import { paintStroke, strokeBounds, strokeKey } from '../scene.ts'
-import { echoPart, isNewerThanVideo, ShapeCovers, VideoDelay } from './echo.ts'
+import { echoPart, FOLLOWED_TOOLS, isNewerThanVideo, ShapeCovers, VideoDelay } from './echo.ts'
 import { COLORS, DEFAULT_COLORS, hasColor, LASER_COLOR, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES } from './tools.ts'
 import { VideoTap } from './videoTap.ts'
 
@@ -433,14 +433,15 @@ function paintEcho() {
 	ctx.beginPath()
 	ctx.rect(0, 0, frame.width, frame.height)
 	ctx.clip()
-	const delay = videoDelay?.delay ?? 0
+	const time = { now, clock: videoTap?.clock ?? now, delay: videoDelay?.delay ?? 0 }
 	const dragged = isPainting.value && tool.value === 'move' && selected.value ? strokeKey(...selected.value) : null
+	const followed = new Set<string>()
 	for (const entry of props.viewer.scene.value.entries.values()) {
 		const key = strokeKey(entry.author, entry.stroke.id)
 		// A moved stroke, of anyone: where it is now, over the lagging copy in the video
 		const movedAt = props.viewer.movedAt.get(key)
-		if (key === dragged || (movedAt !== undefined && isNewerThanVideo(movedAt, now, delay))) {
-			shapeCovers?.paint(ctx, entry, frame.width, frame.height, delay)
+		if (key === dragged || (movedAt !== undefined && isNewerThanVideo(movedAt, time))) {
+			shapeCovers?.paint(ctx, entry, frame.width, frame.height, time)
 			paintStroke(ctx, entry, frame.width, frame.height, now)
 			pending = true
 			continue
@@ -448,15 +449,27 @@ function paintEcho() {
 		if (movedAt !== undefined) {
 			props.viewer.movedAt.delete(key)
 		}
-		const part = entry.author === me ? echoPart(entry, now, delay) : null
+		if (entry.author !== me) {
+			continue
+		}
+		// A pen or laser line: how far the video shows it is found in its frames
+		const shown = FOLLOWED_TOOLS.has(entry.stroke.k) ? videoTap?.follow(key, entry.stroke.c, entry.stroke.p) : undefined
+		if (shown !== undefined) {
+			followed.add(key)
+		}
+		const part = echoPart(entry, time, shown)
 		if (part) {
-			shapeCovers?.paint(ctx, entry, frame.width, frame.height, delay)
+			shapeCovers?.paint(ctx, entry, frame.width, frame.height, time)
 			paintStroke(ctx, part, frame.width, frame.height, now)
 			pending = true
 		} else {
 			shapeCovers?.drop(key)
+			if (entry.done && shown !== undefined) {
+				videoTap?.complete(key)
+			}
 		}
 	}
+	videoTap?.retain(followed)
 	// A frame around the stroke picked with the move tool: here only, never in the video
 	const picked = selected.value && props.viewer.scene.value.get(...selected.value)
 	if (picked) {

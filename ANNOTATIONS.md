@@ -149,9 +149,24 @@ The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signal
 - **What is shown over the video** (`talk/echo.ts`). The video shows the strokes after the
   round trip through the presenter and the encoder. Drawing without seeing the line is not
   possible, so the newest part of the drawer's own stroke is painted over the video: only the
-  points younger than the video's delay (plus 200 ms). The rest is left to the video. The two
-  parts join at the last point the video shows, and nothing is there twice. Other people's
-  strokes come only through the video.
+  part the video does not show yet. The rest is left to the video. The two parts join at the
+  last point the video shows, and nothing is there twice. Other people's strokes come only
+  through the video.
+  - **Pen and laser lines are followed in the video** (`VideoTap.follow`). On every frame the
+    worker looks at the points after the last one the video shows, in order, at the spots the
+    presenter's smoothed line passes through (the midpoints between the points). The own copy
+    starts at the last point found. It goes over to the video in the frame the video element
+    shows, matched by the frame's RTP timestamp, not when the worker finds it a few
+    milliseconds earlier. Up to 3 points missed in a row are skipped: the codec may blur one.
+  - **Everything else is reckoned by time**: the highlighter (its colour in the video is not its
+    own), shapes, text, moved strokes. A change counts as shown when the newest frame of the
+    video came the video's delay (plus 200 ms) after it. The time of the newest frame is
+    taken, not the time now: while the video stands still, nothing goes over to it.
+  - Whatever the video shows or not, the own copy of a change goes after 10 s, a laser's after
+    its trail.
+  - Until build-an-8 everything was reckoned by time, and by the time now. In a real call the
+    presenter's video stood still for 0.5 to 4 s whenever someone drew (see build-an-9 below):
+    the own copy went meanwhile, and the line had holes until the video caught up.
   - build-an-1 painted the whole own stroke for 1.5 s instead. In the test call the copy over
     the video and the one in the video, a moment behind it, showed as a doubled line.
   - **Measuring the delay.** The colour of the video under a point just drawn is watched frame
@@ -159,7 +174,8 @@ The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signal
     of a pen or laser line, or the corner a rectangle, line or arrow is dragged from, which
     stays where it is. A probe starts at most every 250 ms. The delay is the longest of the
     last 5 measurements, 600 ms before the first one, clamped to 100…3000 ms. A point whose
-    background has a colour like the stroke's is not used. Neither are the highlighter, whose
+    background has a colour like the stroke's is not used. Nor is a frame that came more than
+    150 ms after the one before: it tells how long the video stood still, not how long it takes. Neither are the highlighter, whose
     colour in the video is not its own, the ellipse and text.
   - **No pixels are read on the main thread** (`talk/videoTap.ts`). Reading a pixel of a
     `<video>` there makes Chromium copy the whole frame out of the decoder or the GPU first:
@@ -195,6 +211,8 @@ The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signal
       (`labelBox` in `scene.ts`, 15 % wider for another system's font). Kept in the background,
       old names showed along the way of a dragged rectangle. The drawer takes the names from
       the call's participants, the own one from the account.
+    - Which copies the video may show is reckoned from the time of its newest frame too: while
+      it stands still, the copy it showed then is still cut out.
     - Once the video shows the shape where it was let go, nothing is cut out any more.
     - Earlier versions:
       - build-an-2 kept dragged shapes out of the video, so they appeared out of nowhere for
@@ -458,6 +476,10 @@ Mac (median of 15, worst in brackets):
 At a Retina size (3024×1964) the first one took 14 ms (23 ms), and up to 230 ms while the laser
 kept the GPU busy. In a worker fed by `MediaStreamTrackProcessor` the frames come as I420 in
 memory, and `copyTo` of a few pixels in RGBA costs next to nothing there.
+
+**Frames of the received video**: `VideoFrame.metadata().rtpTimestamp` of a frame read with
+`MediaStreamTrackProcessor` is the same as `rtpTimestamp` of `requestVideoFrameCallback` when
+the video element shows it, 2 to 15 ms later. The `timestamp` of the two is not comparable.
 
 The protocol was run between one presenter and three drawers over a fake signaling, and these
 cases passed:
