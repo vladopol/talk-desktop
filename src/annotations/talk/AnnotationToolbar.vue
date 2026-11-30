@@ -38,6 +38,8 @@ const props = defineProps<{
 	canClear: boolean
 	/** In the call's top bar: nothing to drag, no shadow */
 	docked: boolean
+	/** The stroke picked with the move tool: its options change it */
+	selection: { key: string, tool: ToolbarTool, color: string, size: number } | null
 }>()
 
 const emit = defineEmits<{
@@ -50,6 +52,8 @@ const emit = defineEmits<{
 	close: []
 	/** The handle is grabbed */
 	drag: [event: PointerEvent]
+	/** Change the picked stroke */
+	restyle: [style: { color?: string, size?: number }]
 }>()
 
 type Group = { id: string, label: string, tools: { tool: ToolbarTool, label: string, icon: Component }[], options: boolean }
@@ -146,6 +150,42 @@ watch(openGroup, (id) => {
 
 onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutsidePointerDown, true))
 
+/** What the open options are about: the picked stroke, or the tool in use */
+const target = computed(() => openGroup.value === 'move' && props.selection
+	? { ...props.selection, stroke: true }
+	: { tool: props.tool, color: props.colors[props.tool] ?? '', size: props.sizes[props.tool] ?? 1, stroke: false })
+
+/**
+ * @param color - Picked colour
+ */
+function chooseColor(color: string) {
+	if (target.value.stroke) {
+		emit('restyle', { color })
+	} else {
+		emit('color', props.tool, color)
+	}
+}
+
+/**
+ * @param size - Picked thickness, 0…2
+ */
+function chooseSize(size: number) {
+	if (target.value.stroke) {
+		emit('restyle', { size })
+	} else {
+		emit('size', props.tool, size)
+	}
+}
+
+// Picking a stroke shows what can be changed about it
+watch(() => props.selection?.key, (picked) => {
+	if (picked) {
+		openGroup.value = 'move'
+	} else if (openGroup.value === 'move') {
+		openGroup.value = null
+	}
+})
+
 const activeGroup = computed(() => GROUPS.find((group) => group.tools.some((item) => item.tool === props.tool))?.id)
 
 /**
@@ -161,7 +201,7 @@ function shown(group: Group) {
  * @param group - The group
  */
 function onGroupClick(group: Group) {
-	if (activeGroup.value === group.id && group.options) {
+	if (activeGroup.value === group.id && (group.options || (group.id === 'move' && props.selection))) {
 		openGroup.value = openGroup.value === group.id ? null : group.id
 		return
 	}
@@ -230,16 +270,16 @@ function pick(group: Group, tool: ToolbarTool) {
 							<component :is="item.icon" :size="20" />
 						</button>
 					</div>
-					<div v-if="hasColor(tool)" class="annotation-toolbar__row">
+					<div v-if="hasColor(target.tool)" class="annotation-toolbar__row">
 						<button
 							v-for="value in COLORS"
 							:key="value"
 							type="button"
 							class="annotation-toolbar__swatch"
-							:class="{ 'annotation-toolbar__swatch--active': value === colors[tool] }"
+							:class="{ 'annotation-toolbar__swatch--active': value === target.color }"
 							:style="{ backgroundColor: value }"
 							:aria-label="value"
-							@click="emit('color', tool, value)" />
+							@click="chooseColor(value)" />
 					</div>
 					<div class="annotation-toolbar__row">
 						<button
@@ -247,10 +287,10 @@ function pick(group: Group, tool: ToolbarTool) {
 							:key="index"
 							type="button"
 							class="annotation-toolbar__button"
-							:class="{ 'annotation-toolbar__button--active': index === sizes[tool] }"
+							:class="{ 'annotation-toolbar__button--active': index === target.size }"
 							:aria-label="label"
 							:title="label"
-							@click="emit('size', tool, index)">
+							@click="chooseSize(index)">
 							<span class="annotation-toolbar__size" :style="{ width: `${4 + index * 4}px`, height: `${4 + index * 4}px` }" />
 						</button>
 					</div>

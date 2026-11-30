@@ -148,6 +148,39 @@ function toFrame(event: { clientX: number, clientY: number }) {
 const isPainting = ref(false)
 /** The stroke picked with the move tool, shown with a frame around it */
 const selected = ref<[string, number] | null>(null)
+/** The picked stroke as the toolbar shows it: its tool, colour and thickness */
+const selection = computed(() => {
+	// Recomputed whenever the strokes change
+	const scene = props.viewer.scene.value
+	const entry = selected.value && scene.get(...selected.value)
+	if (!entry || entry.stroke.k === 'laser') {
+		return null
+	}
+	const kind = entry.stroke.k
+	const widths = widthsFor(kind)
+	// The nearest of the three thicknesses
+	const size = widths.reduce((best, width, index) => Math.abs(width - entry.stroke.w) < Math.abs(widths[best]! - entry.stroke.w) ? index : best, 0)
+	return { key: strokeKey(...selected.value!), tool: kind, color: entry.stroke.c, size }
+})
+
+/**
+ * Change the picked stroke from the toolbar
+ *
+ * @param style - The change
+ * @param style.color - New colour
+ * @param style.size - New thickness, 0…2
+ */
+function onRestyle(style: { color?: string, size?: number }) {
+	const current = selection.value
+	if (!current || !selected.value) {
+		return
+	}
+	props.viewer.restyle(selected.value, {
+		...(style.color ? { c: style.color } : {}),
+		...(style.size !== undefined ? { w: widthsFor(current.tool as AnTool)[style.size] } : {}),
+	})
+}
+
 /** Where the pointer was at the last step of a move */
 let lastMovePoint = { x: 0, y: 0 }
 watch(tool, () => {
@@ -162,7 +195,15 @@ const textArea = ref<HTMLTextAreaElement | null>(null)
  * @param drawTool - A tool that draws
  */
 function widthFor(drawTool: AnTool) {
-	return (drawTool === 'marker' ? MARKER_WIDTHS : drawTool === 'text' ? TEXT_SIZES : LINE_WIDTHS)[sizes.value[drawTool] ?? 1]!
+	return widthsFor(drawTool)[sizes.value[drawTool] ?? 1]!
+}
+
+/**
+ * @param drawTool - A tool that draws
+ * @return Its thin, medium and thick widths
+ */
+function widthsFor(drawTool: AnTool) {
+	return drawTool === 'marker' ? MARKER_WIDTHS : drawTool === 'text' ? TEXT_SIZES : LINE_WIDTHS
 }
 
 /**
@@ -574,11 +615,13 @@ const cursorClass = computed(() => `annotation-layer__surface--${tool.value}`)
 					:colors="colors"
 					:sizes="sizes"
 					:docked="!!topBar"
+					:selection="selection"
 					:canUndo="viewer.view.canUndo"
 					:canRedo="viewer.view.canRedo"
 					:canClear="canClear"
 					@color="(name, value) => colors[name] = value"
 					@size="(name, value) => sizes[name] = value"
+					@restyle="onRestyle"
 					@undo="viewer.undo()"
 					@redo="viewer.redo()"
 					@clear="viewer.clearAll()"

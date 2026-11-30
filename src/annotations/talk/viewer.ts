@@ -23,6 +23,7 @@ export type AnPeer = { host: boolean }
 type Action
 	= { kind: 'add' | 'erase', strokes: AnStroke[] }
 		| { kind: 'move', key: [string, number], dx: number, dy: number }
+		| { kind: 'style', key: [string, number], c: string, w: number }
 
 /** A stroke being dragged */
 type Moving = {
@@ -191,6 +192,9 @@ export class Viewer {
 				break
 			case 'move':
 				scene.translate(message.key[0], message.key[1], message.dx, message.dy)
+				break
+			case 'style':
+				scene.restyle(message.key[0], message.key[1], { c: message.c, w: message.w })
 				break
 			case 'scene':
 				if (message.first) {
@@ -504,6 +508,41 @@ export class Viewer {
 	}
 
 	/**
+	 * Change a stroke here and on the presenter's screen
+	 *
+	 * @param key - Author and id
+	 * @param style - What to change
+	 * @param style.c - Colour
+	 * @param style.w - Width
+	 * @return How it was before, or null
+	 */
+	private sendStyle(key: [string, number], style: { c?: string, w?: number }) {
+		const before = this.scene.value.restyle(key[0], key[1], style)
+		if (before && this.subscribedTo) {
+			this.channel.send(this.subscribedTo, { op: 'style', key, ...style })
+			// The video shows the old look for a moment: the new one goes over it here
+			this.movedAt.set(strokeKey(key[0], key[1]), performance.now())
+			triggerRef(this.scene)
+		}
+		return before
+	}
+
+	/**
+	 * Change the colour or the width of a stroke, of anyone
+	 *
+	 * @param key - Author and id
+	 * @param style - What to change
+	 * @param style.c - Colour
+	 * @param style.w - Width
+	 */
+	restyle(key: [string, number], style: { c?: string, w?: number }) {
+		const before = this.sendStyle(key, style)
+		if (before) {
+			this.record({ kind: 'style', key, ...before })
+		}
+	}
+
+	/**
 	 * Erase one stroke, of anyone
 	 *
 	 * @param key - Author and id
@@ -573,6 +612,10 @@ export class Viewer {
 	 * @return The action that reverts the opposite
 	 */
 	private revert(action: Action): Action {
+		if (action.kind === 'style') {
+			const before = this.sendStyle(action.key, { c: action.c, w: action.w })
+			return before ? { kind: 'style', key: action.key, ...before } : action
+		}
 		if (action.kind === 'move') {
 			const moved = this.sendMove(action.key, -action.dx, -action.dy)
 			return { kind: 'move', key: action.key, dx: moved.dx, dy: moved.dy }
