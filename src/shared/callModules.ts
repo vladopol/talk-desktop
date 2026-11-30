@@ -50,6 +50,8 @@ export function combineCallModules(modules: (CallModule | undefined)[]): CallMod
 		},
 
 		mountCallButton(element) {
+			// The mount point is laid out for one button: in a row, as the buttons next to it
+			Object.assign(element.style, { display: 'flex', alignItems: 'center', gap: 'var(--default-grid-baseline)' })
 			const unmounts = list.map((module) => {
 				const slot = element.appendChild(document.createElement('span'))
 				slot.style.display = 'contents'
