@@ -21,7 +21,11 @@ const DEFAULT_DELAY = 600
 const MIN_DELAY = 100
 const MAX_DELAY = 3000
 /** Painted a bit longer than the video takes: a gap between the copies looks worse than an overlap */
-const MARGIN = 120
+const MARGIN = 200
+/** Probes of the delay are this far apart at least: each one reads pixels of the video */
+const PROBE_INTERVAL = 2000
+/** How many measurements the delay is taken from */
+const MEASUREMENTS = 5
 /** A probe the video never confirms is given up after this */
 const PROBE_TIMEOUT = 3000
 /** Copies drawn this long before the video's delay are still looked for in it */
@@ -79,6 +83,10 @@ type Probe = { x: number, y: number, color: [number, number, number], at: number
 export class VideoDelay {
 	delay = DEFAULT_DELAY
 	private probe: Probe | null = null
+	/** The last measurements: the delay is the longest of them, see check */
+	private readonly measured: number[] = []
+	/** When the last probe started: one at a time, and not more often than PROBE_INTERVAL */
+	private lastProbe = -Infinity
 	private readonly canvas = document.createElement('canvas')
 	private readonly ctx: CanvasRenderingContext2D | null
 	private frameCallback: number | null = null
@@ -86,7 +94,9 @@ export class VideoDelay {
 	constructor(private readonly video: HTMLVideoElement) {
 		this.canvas.width = 3
 		this.canvas.height = 3
-		this.ctx = this.canvas.getContext('2d', { willReadFrequently: true })
+		// Not willReadFrequently: such a canvas lives in memory, and drawing the video into it
+		// copies the whole frame out of the GPU on every read. Here only 3×3 pixels come back.
+		this.ctx = this.canvas.getContext('2d')
 	}
 
 	destroy() {
@@ -101,10 +111,16 @@ export class VideoDelay {
 	 */
 	offer(entry: SceneEntry) {
 		const { stroke } = entry
-		// The highlighter is translucent and the laser fades: their colour in the video is not theirs
-		if (this.probe || stroke.k !== 'pen' || stroke.p.length < 2) {
+		// The highlighter is translucent: its colour in the video is not its own. The head of a
+		// laser is at full colour.
+		if (this.probe || (stroke.k !== 'pen' && stroke.k !== 'laser') || stroke.p.length < 2) {
 			return
 		}
+		const now = performance.now()
+		if (now - this.lastProbe < PROBE_INTERVAL) {
+			return
+		}
+		this.lastProbe = now
 		const x = stroke.p[stroke.p.length - 2]! / COORD_MAX
 		const y = stroke.p[stroke.p.length - 1]! / COORD_MAX
 		const color = hexToRgb(stroke.c)
@@ -144,9 +160,12 @@ export class VideoDelay {
 		const now = performance.now()
 		const pixel = this.sample(probe.x, probe.y, probe.color)
 		if (pixel && distance(pixel, probe.color) < MATCH_DISTANCE) {
-			const measured = Math.min(Math.max(now - probe.at, MIN_DELAY), MAX_DELAY)
-			// Follows a change within a few strokes, without jumping on a single late frame
-			this.delay = Math.round(this.delay * 0.6 + measured * 0.4)
+			this.measured.push(Math.min(Math.max(now - probe.at, MIN_DELAY), MAX_DELAY))
+			this.measured.splice(0, this.measured.length - MEASUREMENTS)
+			// The longest of the last ones: a delay taken too long only lets the own copy and the
+			// video overlap where they are the same; too short, it leaves a gap between them, and
+			// the video fills it in later - a piece of line appearing on its own
+			this.delay = Math.max(...this.measured)
 			this.probe = null
 			return
 		}
@@ -407,11 +426,33 @@ export class ShapeCovers {
 	 */
 	private findShown(cover: Cover, entry: SceneEntry, expected: number) {
 		const { versions, detect } = cover
-		const ctx = detect.getContext('2d', { willReadFrequently: true })!
+		// Not willReadFrequently, see VideoDelay; and only the part of the frame the copies are in
+		const ctx = detect.getContext('2d')!
 		let data: Uint8ClampedArray | null = null
+		const box = { x0: 1, y0: 1, x1: 0, y1: 0 }
+		for (const version of versions) {
+			for (let i = 0; i + 1 < version.p.length; i += 2) {
+				box.x0 = Math.min(box.x0, version.p[i]! / COORD_MAX)
+				box.x1 = Math.max(box.x1, version.p[i]! / COORD_MAX)
+				box.y0 = Math.min(box.y0, version.p[i + 1]! / COORD_MAX)
+				box.y1 = Math.max(box.y1, version.p[i + 1]! / COORD_MAX)
+			}
+		}
 		try {
 			ctx.drawImage(this.video, 0, 0, detect.width, detect.height)
-			data = ctx.getImageData(0, 0, detect.width, detect.height).data
+			// The whole small frame is read as one array, but only rows and columns that can hold a
+			// copy are filled from the GPU
+			const left = Math.max(Math.floor(box.x0 * detect.width) - 4, 0)
+			const top = Math.max(Math.floor(box.y0 * detect.height) - 4, 0)
+			const right = Math.min(Math.ceil(box.x1 * detect.width) + 4, detect.width)
+			const bottom = Math.min(Math.ceil(box.y1 * detect.height) + 4, detect.height)
+			if (right > left && bottom > top) {
+				const part = ctx.getImageData(left, top, right - left, bottom - top)
+				data = new Uint8ClampedArray(detect.width * detect.height * 4)
+				for (let row = 0; row < part.height; row++) {
+					data.set(part.data.subarray(row * part.width * 4, (row + 1) * part.width * 4), ((top + row) * detect.width + left) * 4)
+				}
+			}
 		} catch {
 			// Taken by time below
 		}
