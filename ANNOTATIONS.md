@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-7 tested, build-an-8 not yet.**
+**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-8 tested, build-an-9 not yet.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -424,6 +424,38 @@ After the changes no frame took longer than 18 ms, in any of these, at 1080p or 
   merged into it: each read may lay out the whole Talk page again.
 - Found with the test bed and fixed too: old copies and names of a dragged shape showing in
   stripes, see "Shapes" above.
+
+**build-an-8, tested in a call on 2026-11-30:** "nothing changed". Measured live, through the
+DevTools protocol of the Talk window (`--remote-debugging-port`):
+
+- **The drawer's page ran smoothly**: in 3 minutes not one frame took longer than 20 ms. The
+  fix of build-an-8 did what it should.
+- **The video stood still while someone drew.** The presenter was a laptop with an Intel Core
+  i7-3517U (2 cores, 2012) and 4 GB of memory, sharing 1920×1080. Without drawing the video
+  came at 12 to 25 frames a second. While the drawer drew, it came at 0 to 2, with pauses of
+  up to 4 s, and caught up 1 to 2 s after the drawing stopped. No packet was lost, and the
+  server sent on what it got: the presenter sent no frames. The delays measured ran from
+  300 ms to 2.5 s.
+- **A Mac as the presenter** (3360×2100) sent 29 to 31 frames a second all the time, drawing or
+  not, about 10 ms of encoding a frame, the bitrate up to the 2 Mbit/s the server allows. With
+  the strokes and without them (after "Erase everything") the encoder worked the same.
+- So the presenter's computer could not keep up, and the drawer's own copy went by the clock
+  while the video stood still: the line had holes, then caught up in jumps.
+
+**build-an-9:** the drawer's own line is followed in the video, see "What is shown over the
+video" above. In the test bed, with the presenter's video standing still 1.5 s out of every 4 s:
+
+| | Points of the line on neither copy | Longest hole | Checks with a visible hole |
+|---|---|---|---|
+| build-an-8 | 8.7 % | 208 points | 32 of 129 |
+| build-an-9 | 0.1 % | 6 points | 1 of 129 |
+
+Also: delay probes across a still video are dropped, and the cut-out of dragged shapes is
+reckoned from the time of the newest frame. With the inflated delays a frozen frame's copy of
+a rectangle was not cut out.
+
+Still open: a slow presenter sends few frames while someone draws, and every other viewer sees
+the strokes come in jumps. To be measured on such a computer.
 
 **Later:**
 
