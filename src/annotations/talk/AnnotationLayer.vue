@@ -14,6 +14,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AnnotationToolbar from './AnnotationToolbar.vue'
 import { LIMITS } from '../protocol.ts'
 import { paintStroke } from '../scene.ts'
+import { echoPart, VideoDelay } from './echo.ts'
 import { COLORS, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES } from './tools.ts'
 
 /*
@@ -280,14 +281,14 @@ function onKeyDown(event: KeyboardEvent) {
 }
 
 /*
- * The own strokes over the video: the video brings them back after the round trip through the
- * presenter and the encoder, which takes a moment, and drawing without seeing the line is not
- * possible. Shown while being drawn and for a while after.
+ * The own strokes over the video, only the newest part that the video cannot show yet: see
+ * echo.ts. How long the video takes is measured while drawing.
  */
 let frameRequest: number | null = null
+let videoDelay: VideoDelay | null = null
 
 /**
- * Paint the own strokes that the video may not show yet
+ * Paint the part of the own strokes the video does not show yet
  */
 function paintEcho() {
 	frameRequest = null
@@ -318,17 +319,19 @@ function paintEcho() {
 	ctx.beginPath()
 	ctx.rect(0, 0, frame.width, frame.height)
 	ctx.clip()
+	const delay = videoDelay?.delay ?? 0
 	for (const entry of props.viewer.scene.value.entries.values()) {
-		const fresh = !entry.done || now - entry.changedAt < LIMITS.LOCAL_ECHO
-		const fading = entry.stroke.k === 'laser' && now - (entry.times?.at(-1) ?? entry.changedAt) < LIMITS.LASER_TRAIL
-		if (entry.author !== me || !(fresh || fading)) {
+		if (entry.author !== me) {
 			continue
 		}
-		paintStroke(ctx, entry, frame.width, frame.height, now)
-		pending = true
+		const part = echoPart(entry, now, delay)
+		if (part) {
+			paintStroke(ctx, part, frame.width, frame.height, now)
+			pending = true
+		}
 	}
 	ctx.restore()
-	// Keep painting until the last fresh stroke has gone over to the video
+	// Keep painting until the video shows all of the own strokes
 	if (pending) {
 		requestPaint()
 	}
@@ -341,7 +344,15 @@ function requestPaint() {
 	frameRequest ??= requestAnimationFrame(paintEcho)
 }
 
-watch(props.viewer.scene, requestPaint)
+watch(props.viewer.scene, (scene) => {
+	// The stroke being drawn tells how long the video takes
+	for (const entry of scene.entries.values()) {
+		if (!entry.done && entry.author === props.viewer.sessionId) {
+			videoDelay?.offer(entry)
+		}
+	}
+	requestPaint()
+})
 watch(drawing, requestPaint)
 
 /*
@@ -408,6 +419,7 @@ const resizeObserver = new ResizeObserver(() => {
 })
 
 onMounted(() => {
+	videoDelay = new VideoDelay(props.video)
 	props.viewer.setPresenter(props.presenter)
 	resizeObserver.observe(props.video)
 	if (root.value) {
@@ -417,6 +429,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+	videoDelay?.destroy()
+	videoDelay = null
 	resizeObserver.disconnect()
 	window.removeEventListener('keydown', onKeyDown)
 	if (frameRequest !== null) {

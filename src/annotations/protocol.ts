@@ -46,8 +46,6 @@ export const LIMITS = Object.freeze({
 	SEND_INTERVAL: 50,
 	/** How long each point of a laser line lives: the line thins and fades from its tail */
 	LASER_TRAIL: 1000,
-	/** How long the drawer's own copy of a stroke stays over the video: until the video shows it */
-	LOCAL_ECHO: 1500,
 	/** The presenter sends the still screen again after this long without a frame */
 	KEEP_ALIVE: 1000,
 })

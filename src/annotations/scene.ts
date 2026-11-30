@@ -19,7 +19,10 @@ export type SceneEntry = {
 	done: boolean
 	/** performance.now() of the last change */
 	changedAt: number
-	/** Laser only: performance.now() each point arrived at, for the tail to thin and fade */
+	/**
+	 * Path strokes: performance.now() each point arrived at. The laser thins and fades by it,
+	 * the drawer's own copy over the video shows only the points the video cannot show yet.
+	 */
 	times?: number[]
 }
 
@@ -81,9 +84,9 @@ export class Scene {
 		}
 		const now = performance.now()
 		const entry: SceneEntry = { author, stroke, done, changedAt: now }
-		if (stroke.k === 'laser') {
+		if (PATH_TOOLS.has(stroke.k)) {
 			// The drawer's own copy grows by replacing the stroke: only the new points are new
-			const old = existing?.stroke.k === 'laser' ? existing : null
+			const old = existing?.stroke.k === stroke.k ? existing : null
 			const grows = !!old?.times && stroke.p.length >= old.stroke.p.length && old.stroke.p.every((value, i) => stroke.p[i] === value)
 			entry.times = grows
 				? spreadTimes(old!.times!, (stroke.p.length - old!.stroke.p.length) / 2, now)
@@ -461,9 +464,45 @@ function isDark(color: string) {
  * @param width - Frame width in pixels
  * @param height - Frame height in pixels
  * @param now - performance.now()
+ * @param options - What to leave out
+ * @param options.finishedShapesOnly - Leave out shapes still being dragged: in the video they
+ *   would lag behind the drawer's own copy and show twice
  */
-export function paintScene(ctx: Context2D, scene: Scene, width: number, height: number, now: number) {
+export function paintScene(ctx: Context2D, scene: Scene, width: number, height: number, now: number, options: { finishedShapesOnly?: boolean } = {}) {
 	for (const entry of scene.entries.values()) {
+		if (options.finishedShapesOnly && !entry.done && !PATH_TOOLS.has(entry.stroke.k)) {
+			continue
+		}
 		paintStroke(ctx, entry, width, height, now)
+	}
+}
+
+/** A change of the scene, as the presenter's Talk window passes it to the window over the screen */
+export type SceneChange
+	= { t: 'put', a: string, s: AnStroke, done: boolean }
+		| { t: 'append', a: string, id: number, p: number[], done: boolean }
+		| { t: 'delete', ids: [string, number][] }
+		| { t: 'clear' }
+
+/**
+ * @param scene - The scene to change
+ * @param change - The change
+ */
+export function applyChange(scene: Scene, change: SceneChange) {
+	switch (change.t) {
+		case 'put':
+			scene.put(change.a, change.s, change.done)
+			break
+		case 'append':
+			scene.append(change.a, change.id, change.p, change.done)
+			break
+		case 'delete':
+			for (const [author, id] of change.ids) {
+				scene.delete(author, id)
+			}
+			break
+		case 'clear':
+			scene.clear()
+			break
 	}
 }
