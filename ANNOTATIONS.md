@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 with the fixes.**
+**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 and build-an-5 not yet.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -123,6 +123,7 @@ in `src/annotations/protocol.ts`.
 | `pts` | both | `id`, `p`, `a?`, `done?` | More points of a path stroke, every 50 ms while drawing |
 | `del` | both | `ids[[author, id]]` | Erase strokes. Anyone may erase anything, as on a whiteboard |
 | `clear` | presenter → viewers | | Everything is gone (the presenter cleared it, or the share ended) |
+| `move` | both | `key[author, id]`, `dx`, `dy` | Move a stroke of anyone by a distance, every 50 ms while dragged. Every side clamps it the same way to stay in the frame |
 
 `a`, the author, is set only by the presenter when it relays. The presenter drops a change that
 carries `a`, and drops changes from anyone who has not subscribed or is not a participant of the
@@ -181,7 +182,10 @@ The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signal
         movement under the shape froze.
 - **Erasing.** The eraser hit-tests the local copy of the scene, about 8 px around the pointer.
 - **Undo and redo** cover the drawer's own actions: adding a stroke, erasing (also others'
-  strokes), and "Erase everything". Erased strokes come back as the drawer's own copies, because
+  strokes), moving (also others' strokes), and "Erase everything".
+- **Moving** a stroke makes it lag in the video just like a shape being drawn. The mover sees
+  it where it is now, and its copies in the video are cut out the same way (`ShapeCovers`, for
+  any kind of stroke; text is found by time only). Erased strokes come back as the drawer's own copies, because
   the presenter only accepts strokes from their author. A `clear` from the presenter empties
   the history.
 - **Shortcuts while the drawing mode is on:**
@@ -203,6 +207,7 @@ colour and thickness are kept in `localStorage`.
 |---|---|
 | ⋮⋮ | Drag handle |
 | Cursor | The mouse goes to Talk again: zoom, double click |
+| Move | Pick a stroke of anyone (a dashed frame, shown to the mover only) and drag it; Delete or Backspace removes it |
 | Pen | Pen or highlighter |
 | Arrow | Arrow or line |
 | Shapes | Rectangle or ellipse |
@@ -320,6 +325,8 @@ own line is no longer doubled. Fixed in build-an-3:
 **build-an-3, tested on 2026-11-30:** shapes grow for everyone. But movement on the shared
 screen under a shape froze for the drawer while dragging, because the whole area was covered
 with a snapshot. build-an-4 cuts out only the lagging copies (see "Shapes" above).
+
+**build-an-5:** strokes can be moved (the Move tool), as in Kontur.Talk since December 2025.
 
 **Stage 2:**
 
