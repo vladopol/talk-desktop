@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 tried in a call, build-an-2 with the fixes.**
+**Status: prototype on branch `feat/annotations`; build-an-1 and build-an-2 tried in calls, build-an-3 with the fixes.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -157,9 +157,17 @@ The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signal
     first measurement, clamped to 100…3000 ms. A point over a background of a similar colour
     is not used. The highlighter and the laser are not used either: their colour in the video
     is not their own.
-  - **Shapes** being dragged are not painted into the video (nor in the presenter's window), only
-    when they are let go. Otherwise the video would show the rectangle a moment behind the one
-    being dragged.
+  - **Shapes** are painted into the video while they are dragged, so that everyone sees them
+    grow. For the drawer, the video shows the shape a moment behind the pointer: one rectangle
+    following the other.
+    - When the drag starts, the drawer's client takes a snapshot of the video (`ShapeCovers` in
+      `echo.ts`).
+    - The area the shape has covered so far is painted over with that snapshot, and the shape as
+      it is now goes on top.
+    - Once the video shows the shape where it was let go, the cover goes.
+    - For those moments, whatever changes on the shared screen under the shape is not visible to
+      the drawer.
+    - build-an-2 kept dragged shapes out of the video: they appeared out of nowhere for everyone.
 - **Erasing.** The eraser hit-tests the local copy of the scene, about 8 px around the pointer.
 - **Undo and redo** cover the drawer's own actions: adding a stroke, erasing (also others'
   strokes), and "Erase everything". Erased strokes come back as the drawer's own copies, because
@@ -195,7 +203,9 @@ colour and thickness are kept in `localStorage`.
 | Close | Leave the drawing mode |
 
 A second click on an active tool opens its options: the variants of the group, 8 colours, and
-3 thicknesses. A coloured dot on the button shows the current colour.
+3 thicknesses. Each tool keeps a colour and a thickness of its own (build-an-2 had one colour for
+all of them). The laser is always red and offers thickness only. A coloured dot on a button shows
+the colour of its tool.
 
 ## The presenter's screen
 
@@ -210,8 +220,11 @@ preview is behind the "You are sharing a screen" placeholder anyway.
 - **The window.** A transparent, frameless, click-through window, always on top, over the
   shared screen or window. It paints the same strokes the video carries. Its place comes from
   the remote control's `injector.sourceRect`, through `getSourceRectGetter`: every 50 ms for a
-  window (the window follows it), every second for a screen. It is hidden while there are no
-  strokes or the window is minimized.
+  window (the window follows it), every second for a screen. It is hidden only while a shared
+  window is minimized. Every change is painted at once, not on the next animation frame.
+  - In build-an-2 the window was also hidden while there were no strokes. A hidden window does not
+    paint, so its canvas kept the last frame of a fading laser, which flashed when it was shown
+    again.
 - **Kept out of the capture** the same way as the border (`excludeFromCaptureOnWindows`). Where
   the OS does not allow it (macOS with ScreenCaptureKit), the captured window paints the same
   strokes on the same pixels as the compositor: an opaque stroke looks the same, the
@@ -262,6 +275,13 @@ Three problems were found, fixed in build-an-2:
 - the two buttons in the bottom bar stood one above the other;
 - the own stroke showed doubled for a moment;
 - the presenter saw nothing on their own screen.
+
+**build-an-2, tested on 2026-11-30:** everyone sees the strokes, the presenter included, and the
+own line is no longer doubled. Fixed in build-an-3:
+
+- dragged shapes appeared out of nowhere;
+- a piece of the laser flashed on the presenter's screen after it faded;
+- one colour was shared by all tools.
 
 **Stage 2:**
 
