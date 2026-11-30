@@ -148,6 +148,14 @@ export class Host {
 				}
 				break
 			}
+			case 'opt':
+				if (scene.numbers !== message.numbers) {
+					scene.numbers = message.numbers
+					changed = true
+					this.toOverlay({ t: 'numbers', on: message.numbers })
+					this.broadcast({ op: 'opt', numbers: message.numbers }, from)
+				}
+				break
 			case 'clear':
 				// Only the presenter clears everything at once
 				if (from === this.channel.sessionId && scene.clear()) {
@@ -186,6 +194,7 @@ export class Host {
 			case 'del':
 			case 'move':
 			case 'style':
+			case 'opt':
 				// Only from those who draw: a stray message must not paint anything
 				if (this.subscribers.has(from) && !('a' in message && message.a !== undefined)) {
 					this.apply(from, message)
@@ -221,5 +230,6 @@ export class Host {
 			bytes += size
 		}
 		flush()
+		this.channel.send(to, { op: 'opt', numbers: this.scene.numbers })
 	}
 }

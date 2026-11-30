@@ -91,7 +91,10 @@ export type AnMove = Base<'move'> & { key: [string, number], dx: number, dy: num
 /** Change the colour or the width of a stroke of anyone (not of a laser) */
 export type AnStyle = Base<'style'> & { key: [string, number], c?: string, w?: number }
 
-export type AnMessage = AnHello | AnSub | AnAdd | AnPts | AnDel | AnClear | AnScene | AnMove | AnStyle
+/** Show or hide the numbers of the strokes, for everyone */
+export type AnOpt = Base<'opt'> & { numbers: boolean }
+
+export type AnMessage = AnHello | AnSub | AnAdd | AnPts | AnDel | AnClear | AnScene | AnMove | AnStyle | AnOpt
 export type AnPayload = AnMessage extends infer M ? M extends AnMessage ? Omit<M, 'type' | 'v'> : never : never
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -160,6 +163,8 @@ export function parseAnMessage(raw: unknown): AnMessage | null {
 				: null
 		case 'clear':
 			return raw as AnClear
+		case 'opt':
+			return typeof raw.numbers === 'boolean' ? raw as AnOpt : null
 		case 'style':
 			return Array.isArray(raw.key) && raw.key.length === 2 && isAuthor(raw.key[0]) && isInt(raw.key[1], 0, Number.MAX_SAFE_INTEGER)
 				&& (raw.c === undefined || (typeof raw.c === 'string' && COLOR_RE.test(raw.c)))

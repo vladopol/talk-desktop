@@ -57,7 +57,7 @@ const toCoord = (value: number) => Math.round(Math.min(Math.max(value, 0), 1) * 
  */
 export class Viewer {
 	/** Whose screen is shown big and whether the drawing mode is on for it */
-	readonly view = reactive({ presenter: null as string | null, drawing: false, canUndo: false, canRedo: false })
+	readonly view = reactive({ presenter: null as string | null, drawing: false, canUndo: false, canRedo: false, numbers: false })
 	/** The strokes on the presenter's screen, as far as this side knows */
 	readonly scene = shallowRef(new Scene())
 	private subscribedTo: string | null = null
@@ -196,6 +196,9 @@ export class Viewer {
 			case 'style':
 				scene.restyle(message.key[0], message.key[1], { c: message.c, w: message.w })
 				break
+			case 'opt':
+				this.view.numbers = message.numbers
+				return
 			case 'scene':
 				if (message.first) {
 					scene.clear()
@@ -539,6 +542,17 @@ export class Viewer {
 		const before = this.sendStyle(key, style)
 		if (before) {
 			this.record({ kind: 'style', key, ...before })
+		}
+	}
+
+	/**
+	 * Show or hide the numbers of the strokes, for everyone
+	 *
+	 * @param on - Show them
+	 */
+	setNumbers(on: boolean) {
+		if (this.subscribedTo && this.channel.send(this.subscribedTo, { op: 'opt', numbers: on })) {
+			this.view.numbers = on
 		}
 	}
 

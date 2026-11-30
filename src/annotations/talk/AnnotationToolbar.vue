@@ -16,6 +16,7 @@ import IconCursorMove from 'vue-material-design-icons/CursorMove.vue'
 import IconDotsGrid from 'vue-material-design-icons/DotsGrid.vue'
 import IconEllipseOutline from 'vue-material-design-icons/EllipseOutline.vue'
 import IconEraser from 'vue-material-design-icons/Eraser.vue'
+import IconFormatListNumbered from 'vue-material-design-icons/FormatListNumbered.vue'
 import IconFormatText from 'vue-material-design-icons/FormatText.vue'
 import IconLaserPointer from 'vue-material-design-icons/LaserPointer.vue'
 import IconMarker from 'vue-material-design-icons/Marker.vue'
@@ -38,6 +39,8 @@ const props = defineProps<{
 	canClear: boolean
 	/** In the call's top bar: nothing to drag, no shadow */
 	docked: boolean
+	/** Whether the strokes show their numbers, for everyone */
+	numbers: boolean
 	/** The stroke picked with the move tool: its options change it */
 	selection: { key: string, tool: ToolbarTool, color: string, size: number } | null
 }>()
@@ -52,6 +55,8 @@ const emit = defineEmits<{
 	close: []
 	/** The handle is grabbed */
 	drag: [event: PointerEvent]
+	/** Show or hide the numbers */
+	numbers: [on: boolean]
 	/** Change the picked stroke */
 	restyle: [style: { color?: string, size?: number }]
 }>()
@@ -297,6 +302,17 @@ function pick(group: Group, tool: ToolbarTool) {
 				</div>
 			</Teleport>
 		</div>
+
+		<button
+			type="button"
+			class="annotation-toolbar__button"
+			:class="{ 'annotation-toolbar__button--active': numbers }"
+			:aria-pressed="numbers"
+			:aria-label="numbers ? t('talk_desktop', 'Hide the numbers of the drawings') : t('talk_desktop', 'Number the drawings, for everyone')"
+			:title="numbers ? t('talk_desktop', 'Hide the numbers of the drawings') : t('talk_desktop', 'Number the drawings, for everyone')"
+			@click="emit('numbers', !numbers)">
+			<IconFormatListNumbered :size="20" />
+		</button>
 
 		<span class="annotation-toolbar__separator" />
 

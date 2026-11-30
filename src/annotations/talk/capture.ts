@@ -304,6 +304,7 @@ export class AnnotationCapture {
 		try {
 			// One share at a time: a new one replaces the old one in Talk too
 			this.scene.clear()
+			this.scene.numbers = false
 			const compositor = new Compositor(video, this.scene, (stopped) => {
 				if (this.compositor === stopped) {
 					this.compositor = null

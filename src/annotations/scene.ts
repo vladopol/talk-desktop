@@ -59,6 +59,8 @@ export class Scene {
 	readonly entries = new Map<string, SceneEntry>()
 	/** Display names of the authors, shown next to the strokes they draw */
 	readonly names = new Map<string, string>()
+	/** Whether each stroke shows its number, in the order they were drawn */
+	numbers = false
 
 	get size() {
 		return this.entries.size
@@ -559,10 +561,50 @@ export function paintScene(ctx: Context2D, scene: Scene, width: number, height: 
 	for (const entry of scene.entries.values()) {
 		paintStroke(ctx, entry, width, height, now)
 	}
+	if (scene.numbers) {
+		paintNumbers(ctx, scene, width, height)
+	}
 	// The names over all the strokes
 	for (const entry of scene.entries.values()) {
 		paintLabel(ctx, scene, entry, width, height, now)
 	}
+}
+
+/**
+ * A number in a circle at the start of each stroke, in the order they were drawn: to point at
+ * them by voice. The laser is not counted, it goes away by itself.
+ *
+ * @param ctx - Canvas context, its size is the frame's
+ * @param scene - The scene
+ * @param width - Frame width in pixels
+ * @param height - Frame height in pixels
+ */
+function paintNumbers(ctx: Context2D, scene: Scene, width: number, height: number) {
+	const radius = Math.max(Math.round(height * 0.018), 10)
+	ctx.save()
+	ctx.font = `700 ${Math.round(radius * 1.2)}px system-ui, -apple-system, "Segoe UI", sans-serif`
+	ctx.textAlign = 'center'
+	ctx.textBaseline = 'middle'
+	let number = 0
+	for (const entry of scene.entries.values()) {
+		if (entry.stroke.k === 'laser') {
+			continue
+		}
+		number++
+		// Just outside the start of the stroke, up and to the left, kept in the frame
+		const x = Math.min(Math.max(entry.stroke.p[0]! / COORD_MAX * width - radius * 1.2, radius), width - radius)
+		const y = Math.min(Math.max(entry.stroke.p[1]! / COORD_MAX * height - radius * 1.2, radius), height - radius)
+		ctx.beginPath()
+		ctx.arc(x, y, radius, 0, Math.PI * 2)
+		ctx.fillStyle = entry.stroke.c
+		ctx.fill()
+		ctx.lineWidth = Math.max(radius / 6, 1.5)
+		ctx.strokeStyle = isDark(entry.stroke.c) ? '#ffffff' : '#000000'
+		ctx.stroke()
+		ctx.fillStyle = isDark(entry.stroke.c) ? '#ffffff' : '#000000'
+		ctx.fillText(String(number), x, y + radius * 0.05)
+	}
+	ctx.restore()
 }
 
 /**
@@ -580,7 +622,8 @@ function labelAlpha(scene: Scene, entry: SceneEntry, now: number) {
 	if (!entry.done) {
 		return 1
 	}
-	const age = now - entry.changedAt - LIMITS.LABEL_HOLD
+	// The name of a laser goes with the laser, not after it
+	const age = now - entry.changedAt - (entry.stroke.k === 'laser' ? 0 : LIMITS.LABEL_HOLD)
 	return age <= 0 ? 1 : Math.max(0, 1 - age / LIMITS.LABEL_FADE)
 }
 
@@ -632,6 +675,7 @@ export type SceneChange
 		| { t: 'delete', ids: [string, number][] }
 		| { t: 'move', a: string, id: number, dx: number, dy: number }
 		| { t: 'style', a: string, id: number, c?: string, w?: number }
+		| { t: 'numbers', on: boolean }
 		| { t: 'clear' }
 
 /**
@@ -662,6 +706,9 @@ export function applyChange(scene: Scene, change: SceneChange) {
 			break
 		case 'style':
 			scene.restyle(change.a, change.id, { c: change.c, w: change.w })
+			break
+		case 'numbers':
+			scene.numbers = change.on
 			break
 	}
 }

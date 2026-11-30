@@ -182,6 +182,7 @@ function sendToOverlay(channel: string, ...args: unknown[]) {
  */
 function sendAll() {
 	sendToOverlay('scene', [...scene.entries.values()].map((entry) => ({ a: entry.author, s: entry.stroke, done: entry.done, name: scene.names.get(entry.author) })))
+	sendToOverlay('change', { t: 'numbers', on: scene.numbers })
 }
 
 /**
@@ -196,6 +197,7 @@ async function share(sourceId: string | null) {
 	sharedSourceId = sourceId
 	destroyOverlay()
 	scene.clear()
+	scene.numbers = false
 	if (!sourceId || !supported) {
 		return
 	}
