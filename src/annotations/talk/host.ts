@@ -40,6 +40,16 @@ export class Host {
 	}
 
 	/**
+	 * The name shown next to the strokes of a participant
+	 *
+	 * @param sessionId - Signaling session id
+	 */
+	private nameOf(sessionId: string) {
+		const attributes = this.collection.get(sessionId)?.attributes
+		return attributes?.name || attributes?.actorId || ''
+	}
+
+	/**
 	 * Pass a change on to the window over the presenter's own screen
 	 *
 	 * @param change - What changed
@@ -88,13 +98,18 @@ export class Host {
 		const scene = this.scene
 		let changed = false
 		switch (message.op) {
-			case 'add':
+			case 'add': {
+				const name = this.nameOf(from)
+				if (name) {
+					scene.names.set(from, name)
+				}
 				if (scene.put(from, message.s, message.done ?? false)) {
 					changed = true
-					this.toOverlay({ t: 'put', a: from, s: message.s, done: message.done ?? false })
+					this.toOverlay({ t: 'put', a: from, s: message.s, done: message.done ?? false, ...(name ? { name } : {}) })
 					this.broadcast({ op: 'add', s: message.s, a: from, ...(message.done ? { done: true } : {}) }, from)
 				}
 				break
+			}
 			case 'pts':
 				if (scene.append(from, message.id, message.p, message.done ?? false)) {
 					changed = true
@@ -120,6 +135,16 @@ export class Host {
 					changed = true
 					this.toOverlay({ t: 'move', a: author, id, ...moved })
 					this.broadcast({ op: 'move', key: message.key, ...moved }, from)
+				}
+				break
+			}
+			case 'style': {
+				const [author, id] = message.key
+				const style = { ...(message.c ? { c: message.c } : {}), ...(message.w ? { w: message.w } : {}) }
+				if (scene.restyle(author, id, style)) {
+					changed = true
+					this.toOverlay({ t: 'style', a: author, id, ...style })
+					this.broadcast({ op: 'style', key: message.key, ...style }, from)
 				}
 				break
 			}
@@ -160,6 +185,7 @@ export class Host {
 			case 'pts':
 			case 'del':
 			case 'move':
+			case 'style':
 				// Only from those who draw: a stray message must not paint anything
 				if (this.subscribers.has(from) && !('a' in message && message.a !== undefined)) {
 					this.apply(from, message)

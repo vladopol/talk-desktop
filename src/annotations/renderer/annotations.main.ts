@@ -37,7 +37,7 @@ function paint() {
 	scene.expire(now)
 	ctx.clearRect(0, 0, width, height)
 	paintScene(ctx, scene, width, height, now)
-	if (scene.animated) {
+	if (scene.isAnimated(now)) {
 		requestPaint()
 	}
 }
@@ -49,9 +49,12 @@ function requestPaint() {
 	frameRequest ??= requestAnimationFrame(paint)
 }
 
-window.TALK_DESKTOP.annotations.on('scene', (list: { a: string, s: AnStroke, done: boolean }[]) => {
+window.TALK_DESKTOP.annotations.on('scene', (list: { a: string, s: AnStroke, done: boolean, name?: string }[]) => {
 	scene.clear()
 	for (const item of list) {
+		if (item.name) {
+			scene.names.set(item.a, item.name)
+		}
 		scene.put(item.a, item.s, item.done)
 	}
 	paint()

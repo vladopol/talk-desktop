@@ -181,7 +181,7 @@ function sendToOverlay(channel: string, ...args: unknown[]) {
  * The whole scene, to a window that just loaded
  */
 function sendAll() {
-	sendToOverlay('scene', [...scene.entries.values()].map((entry) => ({ a: entry.author, s: entry.stroke, done: entry.done })))
+	sendToOverlay('scene', [...scene.entries.values()].map((entry) => ({ a: entry.author, s: entry.stroke, done: entry.done, name: scene.names.get(entry.author) })))
 }
 
 /**

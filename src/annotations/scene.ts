@@ -57,6 +57,8 @@ export const strokeKey = (author: string, id: number) => `${author}:${id}`
  */
 export class Scene {
 	readonly entries = new Map<string, SceneEntry>()
+	/** Display names of the authors, shown next to the strokes they draw */
+	readonly names = new Map<string, string>()
 
 	get size() {
 		return this.entries.size
@@ -154,6 +156,27 @@ export class Scene {
 		return { dx: moveX, dy: moveY }
 	}
 
+	/**
+	 * Change the colour or the width of a stroke
+	 *
+	 * @param author - Session id of its author
+	 * @param id - Its id
+	 * @param style - What to change
+	 * @param style.c - Colour
+	 * @param style.w - Width
+	 * @return How it was before, or null when there is no such stroke or it is a laser
+	 */
+	restyle(author: string, id: number, style: { c?: string, w?: number }): { c: string, w: number } | null {
+		const entry = this.get(author, id)
+		if (!entry || entry.stroke.k === 'laser') {
+			return null
+		}
+		const before = { c: entry.stroke.c, w: entry.stroke.w }
+		entry.stroke = { ...entry.stroke, ...(style.c ? { c: style.c } : {}), ...(style.w ? { w: style.w } : {}) }
+		entry.changedAt = performance.now()
+		return before
+	}
+
 	delete(author: string, id: number) {
 		return this.entries.delete(strokeKey(author, id))
 	}
@@ -205,10 +228,14 @@ export class Scene {
 		return removed
 	}
 
-	/** Whether something on it still changes by itself: a laser stroke fading */
-	get animated() {
+	/**
+	 * Whether something on it still changes by itself: a laser fading, a name fading
+	 *
+	 * @param now - performance.now()
+	 */
+	isAnimated(now: number) {
 		for (const entry of this.entries.values()) {
-			if (entry.stroke.k === 'laser') {
+			if (entry.stroke.k === 'laser' || labelAlpha(this, entry, now) > 0) {
 				return true
 			}
 		}
@@ -532,14 +559,79 @@ export function paintScene(ctx: Context2D, scene: Scene, width: number, height: 
 	for (const entry of scene.entries.values()) {
 		paintStroke(ctx, entry, width, height, now)
 	}
+	// The names over all the strokes
+	for (const entry of scene.entries.values()) {
+		paintLabel(ctx, scene, entry, width, height, now)
+	}
+}
+
+/**
+ * How visible the author's name next to a stroke is: while it is drawn or moved, and a moment
+ * after
+ *
+ * @param scene - The scene, with the names
+ * @param entry - The stroke
+ * @param now - performance.now()
+ */
+function labelAlpha(scene: Scene, entry: SceneEntry, now: number) {
+	if (!scene.names.has(entry.author)) {
+		return 0
+	}
+	if (!entry.done) {
+		return 1
+	}
+	const age = now - entry.changedAt - LIMITS.LABEL_HOLD
+	return age <= 0 ? 1 : Math.max(0, 1 - age / LIMITS.LABEL_FADE)
+}
+
+/**
+ * The author's name next to the end of a stroke being drawn
+ *
+ * @param ctx - Canvas context, its size is the frame's
+ * @param scene - The scene, with the names
+ * @param entry - The stroke
+ * @param width - Frame width in pixels
+ * @param height - Frame height in pixels
+ * @param now - performance.now()
+ */
+function paintLabel(ctx: Context2D, scene: Scene, entry: SceneEntry, width: number, height: number, now: number) {
+	const alpha = labelAlpha(scene, entry, now)
+	if (alpha <= 0) {
+		return
+	}
+	const { stroke } = entry
+	const p = stroke.p
+	// Where the pointer is: the end of a path, the dragged corner of a shape
+	const index = PATH_TOOLS.has(stroke.k) ? p.length - 2 : stroke.k === 'text' ? 0 : 2
+	const size = Math.max(Math.round(height * 0.016), 11)
+	const padding = size * 0.4
+	ctx.save()
+	ctx.globalAlpha = alpha
+	ctx.font = `600 ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`
+	ctx.textBaseline = 'middle'
+	const name = scene.names.get(entry.author)!.slice(0, 40)
+	const boxWidth = ctx.measureText(name).width + padding * 2
+	const boxHeight = size + padding * 2
+	// Below right of the point, kept inside the frame
+	const offset = Math.max(stroke.w / 1000 * height, 4) + 6
+	const x = Math.min(Math.max(p[index]! / COORD_MAX * width + offset, 0), width - boxWidth)
+	const y = Math.min(Math.max(p[index + 1]! / COORD_MAX * height + offset, 0), height - boxHeight)
+	ctx.fillStyle = stroke.c
+	ctx.beginPath()
+	ctx.roundRect(x, y, boxWidth, boxHeight, boxHeight / 3)
+	ctx.fill()
+	ctx.fillStyle = isDark(stroke.c) ? '#ffffff' : '#000000'
+	ctx.fillText(name, x + padding, y + boxHeight / 2)
+	ctx.restore()
 }
 
 /** A change of the scene, as the presenter's Talk window passes it to the window over the screen */
 export type SceneChange
-	= { t: 'put', a: string, s: AnStroke, done: boolean }
+	= { t: 'put', a: string, s: AnStroke, done: boolean, name?: string }
 		| { t: 'append', a: string, id: number, p: number[], done: boolean }
 		| { t: 'delete', ids: [string, number][] }
 		| { t: 'move', a: string, id: number, dx: number, dy: number }
+		| { t: 'style', a: string, id: number, c?: string, w?: number }
 		| { t: 'clear' }
 
 /**
@@ -549,6 +641,9 @@ export type SceneChange
 export function applyChange(scene: Scene, change: SceneChange) {
 	switch (change.t) {
 		case 'put':
+			if (change.name) {
+				scene.names.set(change.a, change.name)
+			}
 			scene.put(change.a, change.s, change.done)
 			break
 		case 'append':
@@ -564,6 +659,9 @@ export function applyChange(scene: Scene, change: SceneChange) {
 			break
 		case 'move':
 			scene.translate(change.a, change.id, change.dx, change.dy)
+			break
+		case 'style':
+			scene.restyle(change.a, change.id, { c: change.c, w: change.w })
 			break
 	}
 }

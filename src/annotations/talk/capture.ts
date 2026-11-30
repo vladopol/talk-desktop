@@ -180,7 +180,7 @@ class Compositor {
 				this.overlayDirty = true
 			}
 			// A fading laser changes with every frame
-			if (this.overlayDirty || this.scene.animated) {
+			if (this.overlayDirty || this.scene.isAnimated(performance.now())) {
 				this.overlayCtx!.clearRect(0, 0, width, height)
 				paintScene(this.overlayCtx!, this.scene, width, height, now)
 				this.overlayDirty = false
@@ -193,7 +193,7 @@ class Compositor {
 		this.painted = hasStrokes
 		this.writer.write(output).catch(() => output.close())
 
-		if (this.scene.animated) {
+		if (this.scene.isAnimated(performance.now())) {
 			this.scheduleRepaint()
 		}
 	}

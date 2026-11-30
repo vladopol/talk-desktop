@@ -44,6 +44,9 @@ export const LIMITS = Object.freeze({
 	MAX_MESSAGES_PER_SECOND: 200,
 	/** How often a stroke in progress is sent */
 	SEND_INTERVAL: 50,
+	/** How long the author's name stays next to a stroke after the last change, then fades */
+	LABEL_HOLD: 1200,
+	LABEL_FADE: 500,
 	/** How long each point of a laser line lives: the line thins and fades from its tail */
 	LASER_TRAIL: 1000,
 	/** The presenter sends the still screen again after this long without a frame */
@@ -85,7 +88,10 @@ export type AnScene = Base<'scene'> & { list: { a: string, s: AnStroke, done?: b
 /** Move a stroke of anyone by a distance, in frame units; sent in parts while it is dragged */
 export type AnMove = Base<'move'> & { key: [string, number], dx: number, dy: number }
 
-export type AnMessage = AnHello | AnSub | AnAdd | AnPts | AnDel | AnClear | AnScene | AnMove
+/** Change the colour or the width of a stroke of anyone (not of a laser) */
+export type AnStyle = Base<'style'> & { key: [string, number], c?: string, w?: number }
+
+export type AnMessage = AnHello | AnSub | AnAdd | AnPts | AnDel | AnClear | AnScene | AnMove | AnStyle
 export type AnPayload = AnMessage extends infer M ? M extends AnMessage ? Omit<M, 'type' | 'v'> : never : never
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -154,6 +160,13 @@ export function parseAnMessage(raw: unknown): AnMessage | null {
 				: null
 		case 'clear':
 			return raw as AnClear
+		case 'style':
+			return Array.isArray(raw.key) && raw.key.length === 2 && isAuthor(raw.key[0]) && isInt(raw.key[1], 0, Number.MAX_SAFE_INTEGER)
+				&& (raw.c === undefined || (typeof raw.c === 'string' && COLOR_RE.test(raw.c)))
+				&& (raw.w === undefined || isInt(raw.w, 1, LIMITS.MAX_WIDTH))
+				&& (raw.c !== undefined || raw.w !== undefined)
+				? raw as AnStyle
+				: null
 		case 'move':
 			return Array.isArray(raw.key) && raw.key.length === 2 && isAuthor(raw.key[0]) && isInt(raw.key[1], 0, Number.MAX_SAFE_INTEGER)
 				&& isInt(raw.dx, -COORD_MAX, COORD_MAX) && isInt(raw.dy, -COORD_MAX, COORD_MAX)
