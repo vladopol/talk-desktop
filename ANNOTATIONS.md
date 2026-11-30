@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 and build-an-5 not yet.**
+**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-6 not yet.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -123,6 +123,7 @@ in `src/annotations/protocol.ts`.
 | `pts` | both | `id`, `p`, `a?`, `done?` | More points of a path stroke, every 50 ms while drawing |
 | `del` | both | `ids[[author, id]]` | Erase strokes. Anyone may erase anything, as on a whiteboard |
 | `clear` | presenter → viewers | | Everything is gone (the presenter cleared it, or the share ended) |
+| `style` | both | `key[author, id]`, `c?`, `w?` | Change the colour or the width of a stroke of anyone (not a laser) |
 | `move` | both | `key[author, id]`, `dx`, `dy` | Move a stroke of anyone by a distance, every 50 ms while dragged. Every side clamps it the same way to stay in the frame |
 
 `a`, the author, is set only by the presenter when it relays. The presenter drops a change that
@@ -207,7 +208,7 @@ colour and thickness are kept in `localStorage`.
 |---|---|
 | ⋮⋮ | Drag handle |
 | Cursor | The mouse goes to Talk again: zoom, double click |
-| Move | Pick a stroke of anyone (a dashed frame, shown to the mover only) and drag it; Delete or Backspace removes it |
+| Move | Pick a stroke of anyone (a dashed frame, shown to the mover only) and drag it; Delete or Backspace removes it. The options of the button open with it and change the picked stroke's colour and thickness |
 | Pen | Pen or highlighter |
 | Arrow | Arrow or line |
 | Shapes | Rectangle or ellipse |
@@ -327,6 +328,26 @@ screen under a shape froze for the drawer while dragging, because the whole area
 with a snapshot. build-an-4 cuts out only the lagging copies (see "Shapes" above).
 
 **build-an-5:** strokes can be moved (the Move tool), as in Kontur.Talk since December 2025.
+
+**build-an-6:**
+
+- **Names.** The author's name is shown next to the end of a stroke while it is drawn or moved,
+  and for 1.2 s after (fading in 0.5 s). It is painted into the video, so everyone sees it. The
+  presenter takes the name from the call's participant list.
+- **Changing a stroke.** The colour and the thickness of a picked stroke can be changed.
+
+**Decided against (2026-11-30):**
+
+- a "look here" pointer: the laser does it better;
+- clearing the strokes when the picture changes: a switch to another window for a second looks
+  the same as a new slide, and the strokes would be lost;
+- filled shapes;
+- a presenter switch to allow drawing, for now. Teams, Zoom and Kontur.Talk have one.
+
+**Later:**
+
+- a button to show numbers next to the strokes, off by default;
+- a snapshot with the strokes sent to the call's chat.
 
 **Stage 2:**
 
