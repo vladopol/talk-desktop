@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-6 not yet.**
+**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-6 tested, build-an-7 not yet.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -124,6 +124,7 @@ in `src/annotations/protocol.ts`.
 | `del` | both | `ids[[author, id]]` | Erase strokes. Anyone may erase anything, as on a whiteboard |
 | `clear` | presenter → viewers | | Everything is gone (the presenter cleared it, or the share ended) |
 | `style` | both | `key[author, id]`, `c?`, `w?` | Change the colour or the width of a stroke of anyone (not a laser) |
+| `opt` | both | `numbers` | Show or hide the numbers of the strokes, for everyone |
 | `move` | both | `key[author, id]`, `dx`, `dy` | Move a stroke of anyone by a distance, every 50 ms while dragged. Every side clamps it the same way to stay in the frame |
 
 `a`, the author, is set only by the presenter when it relays. The presenter drops a change that
@@ -344,9 +345,25 @@ with a snapshot. build-an-4 cuts out only the lagging copies (see "Shapes" above
 - filled shapes;
 - a presenter switch to allow drawing, for now. Teams, Zoom and Kontur.Talk have one.
 
+**build-an-7:**
+
+- **Numbers.** A toolbar button numbers all the strokes, in the order they were drawn. A small
+  circle in the stroke's colour sits at the start of each stroke. It is on or off for everyone
+  (`opt` op), and off for a new share. The laser is not counted.
+- **Laser remnants.** A piece of the laser line appeared on its own after the mouse was let go.
+  The drawer's copy over the video covers only what the video does not show yet. With the video's
+  delay taken too short, a gap is left, and the video fills it in later. The delay was only
+  measured on pen lines, so a laser user kept the default of 600 ms. Now the laser is measured
+  too, the delay is the longest of the last 5 measurements (not an average), and the margin is
+  200 ms. Taken too long, the two only overlap where they are the same.
+- **Drawing lagged** for the drawer. The pixels for measuring the delay and for finding a shape's
+  copies were read from a `willReadFrequently` canvas, which copies the whole video frame out of
+  the GPU on every read. And after the first measurement, a new one started on nearly every
+  pointer move. Now plain canvases are used, only the needed part is read, and a probe starts
+  at most every 2 s.
+
 **Later:**
 
-- a button to show numbers next to the strokes, off by default;
 - a snapshot with the strokes sent to the call's chat.
 
 **Stage 2:**
