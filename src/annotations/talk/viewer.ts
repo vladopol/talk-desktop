@@ -14,13 +14,27 @@ import type { Channel } from './channel.ts'
 
 import { reactive, shallowRef, triggerRef } from 'vue'
 import { COORD_MAX, LIMITS, PATH_TOOLS } from '../protocol.ts'
-import { Scene } from '../scene.ts'
+import { Scene, strokeKey } from '../scene.ts'
 
 /** What the presenter's client announced */
 export type AnPeer = { host: boolean }
 
 /** Something undoable: own strokes added, or strokes of anyone erased */
-type Action = { kind: 'add' | 'erase', strokes: AnStroke[] }
+type Action
+	= { kind: 'add' | 'erase', strokes: AnStroke[] }
+		| { kind: 'move', key: [string, number], dx: number, dy: number }
+
+/** A stroke being dragged */
+type Moving = {
+	key: [string, number]
+	/** Distance not sent yet */
+	dx: number
+	dy: number
+	/** Distance moved in all */
+	totalX: number
+	totalY: number
+	timer: number | null
+}
 
 /** A stroke being drawn */
 type Drawing = {
@@ -174,6 +188,9 @@ export class Viewer {
 				this.undoStack = []
 				this.redoStack = []
 				this.updateHistory()
+				break
+			case 'move':
+				scene.translate(message.key[0], message.key[1], message.dx, message.dy)
 				break
 			case 'scene':
 				if (message.first) {
@@ -368,6 +385,139 @@ export class Viewer {
 	}
 
 	/**
+	 * The topmost stroke under a point, of anyone, that can be moved
+	 *
+	 * @param x - 0…1
+	 * @param y - 0…1
+	 * @param aspect - Frame width / height
+	 * @param tolerance - In frame heights
+	 * @return Its author and id
+	 */
+	pick(x: number, y: number, aspect: number, tolerance: number): [string, number] | null {
+		const [hit] = this.scene.value.hitTest(x, y, aspect, tolerance)
+		return hit ? [hit.author, hit.stroke.id] : null
+	}
+
+	/**
+	 * When each stroke was last moved here: the drawer's copy shows it where it is now until the
+	 * video does too
+	 */
+	readonly movedAt = new Map<string, number>()
+
+	/**
+	 * Move a stroke here and on the presenter's screen
+	 *
+	 * @param key - Author and id
+	 * @param dx - In frame units
+	 * @param dy - In frame units
+	 * @return How far it moved
+	 */
+	private sendMove(key: [string, number], dx: number, dy: number) {
+		const moved = this.scene.value.translate(key[0], key[1], dx, dy) ?? { dx: 0, dy: 0 }
+		if ((moved.dx || moved.dy) && this.subscribedTo) {
+			this.channel.send(this.subscribedTo, { op: 'move', key, ...moved })
+			this.movedAt.set(strokeKey(key[0], key[1]), performance.now())
+			triggerRef(this.scene)
+		}
+		return moved
+	}
+
+	private moving: Moving | null = null
+
+	/**
+	 * Start dragging a stroke
+	 *
+	 * @param key - Author and id, from pick
+	 */
+	beginMove(key: [string, number]) {
+		this.endMove()
+		this.moving = { key, dx: 0, dy: 0, totalX: 0, totalY: 0, timer: null }
+	}
+
+	/**
+	 * Drag it further
+	 *
+	 * @param dx - 0…1 of the frame width
+	 * @param dy - 0…1 of the frame height
+	 */
+	moveBy(dx: number, dy: number) {
+		const moving = this.moving
+		if (!moving) {
+			return
+		}
+		moving.dx += dx * COORD_MAX
+		moving.dy += dy * COORD_MAX
+		// Here at once, to the presenter every SEND_INTERVAL
+		const whole = { dx: Math.trunc(moving.dx), dy: Math.trunc(moving.dy) }
+		if (!whole.dx && !whole.dy) {
+			return
+		}
+		const moved = this.scene.value.translate(moving.key[0], moving.key[1], whole.dx, whole.dy)
+		if (!moved) {
+			this.moving = null
+			return
+		}
+		moving.dx -= whole.dx
+		moving.dy -= whole.dy
+		moving.totalX += moved.dx
+		moving.totalY += moved.dy
+		this.pendingMove.dx += moved.dx
+		this.pendingMove.dy += moved.dy
+		this.movedAt.set(strokeKey(moving.key[0], moving.key[1]), performance.now())
+		triggerRef(this.scene)
+		moving.timer ??= window.setTimeout(() => {
+			moving.timer = null
+			this.flushMove(moving.key)
+		}, LIMITS.SEND_INTERVAL)
+	}
+
+	/** Distance moved here and not sent yet */
+	private pendingMove = { dx: 0, dy: 0 }
+
+	/**
+	 * @param key - The stroke moved
+	 */
+	private flushMove(key: [string, number]) {
+		const { dx, dy } = this.pendingMove
+		this.pendingMove = { dx: 0, dy: 0 }
+		if ((dx || dy) && this.subscribedTo) {
+			this.channel.send(this.subscribedTo, { op: 'move', key, dx, dy })
+		}
+	}
+
+	/**
+	 * Let go of the stroke
+	 */
+	endMove() {
+		const moving = this.moving
+		if (!moving) {
+			return
+		}
+		this.moving = null
+		if (moving.timer !== null) {
+			window.clearTimeout(moving.timer)
+		}
+		this.flushMove(moving.key)
+		if (moving.totalX || moving.totalY) {
+			this.record({ kind: 'move', key: moving.key, dx: moving.totalX, dy: moving.totalY })
+		}
+	}
+
+	/**
+	 * Erase one stroke, of anyone
+	 *
+	 * @param key - Author and id
+	 */
+	remove(key: [string, number]) {
+		const entry = this.scene.value.get(key[0], key[1])
+		if (!entry) {
+			return
+		}
+		this.erase([key])
+		this.record({ kind: 'erase', strokes: [entry.stroke] })
+	}
+
+	/**
 	 * Erase the topmost stroke under a point, of anyone
 	 *
 	 * @param x - 0…1
@@ -423,6 +573,10 @@ export class Viewer {
 	 * @return The action that reverts the opposite
 	 */
 	private revert(action: Action): Action {
+		if (action.kind === 'move') {
+			const moved = this.sendMove(action.key, -action.dx, -action.dy)
+			return { kind: 'move', key: action.key, dx: moved.dx, dy: moved.dy }
+		}
 		if (action.kind === 'add') {
 			this.erase(action.strokes.map((stroke) => [this.me, stroke.id]))
 			return { kind: 'erase', strokes: action.strokes }

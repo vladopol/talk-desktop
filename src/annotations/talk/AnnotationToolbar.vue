@@ -12,6 +12,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import IconArrowTopRight from 'vue-material-design-icons/ArrowTopRight.vue'
 import IconClose from 'vue-material-design-icons/Close.vue'
 import IconCursorDefaultOutline from 'vue-material-design-icons/CursorDefaultOutline.vue'
+import IconCursorMove from 'vue-material-design-icons/CursorMove.vue'
 import IconDotsGrid from 'vue-material-design-icons/DotsGrid.vue'
 import IconEllipseOutline from 'vue-material-design-icons/EllipseOutline.vue'
 import IconEraser from 'vue-material-design-icons/Eraser.vue'
@@ -56,6 +57,7 @@ type Group = { id: string, label: string, tools: { tool: ToolbarTool, label: str
 /** Tools grouped as on the toolbar: a group shows the last tool picked from it */
 const GROUPS: Group[] = [
 	{ id: 'cursor', label: t('talk_desktop', 'Cursor'), tools: [{ tool: 'cursor', label: t('talk_desktop', 'Cursor'), icon: IconCursorDefaultOutline }], options: false },
+	{ id: 'move', label: t('talk_desktop', 'Move drawings'), tools: [{ tool: 'move', label: t('talk_desktop', 'Move drawings: drag one, Delete removes it'), icon: IconCursorMove }], options: false },
 	{
 		id: 'pen',
 		label: t('talk_desktop', 'Pen'),

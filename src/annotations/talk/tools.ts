@@ -5,8 +5,8 @@
 
 import type { AnTool } from '../protocol.ts'
 
-/** A tool of the toolbar: cursor passes the mouse to Talk, eraser removes strokes */
-export type ToolbarTool = AnTool | 'cursor' | 'eraser'
+/** A tool of the toolbar: cursor passes the mouse to Talk, move drags strokes, eraser removes them */
+export type ToolbarTool = AnTool | 'cursor' | 'move' | 'eraser'
 
 export const COLORS = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#1e88e5', '#8e24aa', '#000000', '#ffffff']
 

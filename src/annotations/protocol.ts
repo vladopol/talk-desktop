@@ -82,7 +82,10 @@ export type AnClear = Base<'clear'>
 /** Presenter → a viewer who starts drawing: what is drawn already, in parts; first replaces all */
 export type AnScene = Base<'scene'> & { list: { a: string, s: AnStroke, done?: boolean }[], first: boolean }
 
-export type AnMessage = AnHello | AnSub | AnAdd | AnPts | AnDel | AnClear | AnScene
+/** Move a stroke of anyone by a distance, in frame units; sent in parts while it is dragged */
+export type AnMove = Base<'move'> & { key: [string, number], dx: number, dy: number }
+
+export type AnMessage = AnHello | AnSub | AnAdd | AnPts | AnDel | AnClear | AnScene | AnMove
 export type AnPayload = AnMessage extends infer M ? M extends AnMessage ? Omit<M, 'type' | 'v'> : never : never
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -151,6 +154,11 @@ export function parseAnMessage(raw: unknown): AnMessage | null {
 				: null
 		case 'clear':
 			return raw as AnClear
+		case 'move':
+			return Array.isArray(raw.key) && raw.key.length === 2 && isAuthor(raw.key[0]) && isInt(raw.key[1], 0, Number.MAX_SAFE_INTEGER)
+				&& isInt(raw.dx, -COORD_MAX, COORD_MAX) && isInt(raw.dy, -COORD_MAX, COORD_MAX)
+				? raw as AnMove
+				: null
 		case 'scene':
 			return typeof raw.first === 'boolean' && Array.isArray(raw.list) && raw.list.length <= LIMITS.MAX_STROKES
 				&& raw.list.every((item) => isObject(item) && isAuthor(item.a) && isStroke(item.s) && (item.done === undefined || typeof item.done === 'boolean'))

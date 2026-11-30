@@ -119,6 +119,41 @@ export class Scene {
 		return true
 	}
 
+	/**
+	 * Move a stroke, as far as it stays inside the frame
+	 *
+	 * @param author - Session id of its author
+	 * @param id - Its id
+	 * @param dx - Distance, in frame units
+	 * @param dy - Distance, in frame units
+	 * @return The distance it moved, or null when there is no such stroke
+	 */
+	translate(author: string, id: number, dx: number, dy: number): { dx: number, dy: number } | null {
+		const entry = this.get(author, id)
+		if (!entry) {
+			return null
+		}
+		const p = entry.stroke.p
+		let minX = COORD_MAX
+		let minY = COORD_MAX
+		let maxX = 0
+		let maxY = 0
+		for (let i = 0; i + 1 < p.length; i += 2) {
+			minX = Math.min(minX, p[i]!)
+			maxX = Math.max(maxX, p[i]!)
+			minY = Math.min(minY, p[i + 1]!)
+			maxY = Math.max(maxY, p[i + 1]!)
+		}
+		// The same clamping on every side, so that all copies of the scene agree
+		const moveX = Math.min(Math.max(dx, -minX), COORD_MAX - maxX)
+		const moveY = Math.min(Math.max(dy, -minY), COORD_MAX - maxY)
+		if (moveX || moveY) {
+			entry.stroke = { ...entry.stroke, p: p.map((value, i) => value + (i % 2 ? moveY : moveX)) }
+			entry.changedAt = performance.now()
+		}
+		return { dx: moveX, dy: moveY }
+	}
+
 	delete(author: string, id: number) {
 		return this.entries.delete(strokeKey(author, id))
 	}
@@ -197,6 +232,34 @@ export class Scene {
 		}
 		return hits
 	}
+}
+
+/**
+ * The rectangle a stroke covers, in 0…1 of the frame
+ *
+ * @param stroke - The stroke
+ * @param aspect - Frame width / height
+ */
+export function strokeBounds(stroke: AnStroke, aspect: number) {
+	const p = stroke.p
+	let x0 = 1
+	let y0 = 1
+	let x1 = 0
+	let y1 = 0
+	for (let i = 0; i + 1 < p.length; i += 2) {
+		x0 = Math.min(x0, p[i]! / COORD_MAX)
+		x1 = Math.max(x1, p[i]! / COORD_MAX)
+		y0 = Math.min(y0, p[i + 1]! / COORD_MAX)
+		y1 = Math.max(y1, p[i + 1]! / COORD_MAX)
+	}
+	if (stroke.k === 'text') {
+		// As hitsStroke measures it
+		const size = stroke.w / 1000
+		const lines = stroke.t!.split('\n')
+		x1 = x0 + Math.max(...lines.map((line) => line.length)) * size * 0.6 / aspect
+		y1 = y0 + lines.length * size * 1.25
+	}
+	return { x0, y0, x1, y1 }
 }
 
 /**
@@ -476,6 +539,7 @@ export type SceneChange
 	= { t: 'put', a: string, s: AnStroke, done: boolean }
 		| { t: 'append', a: string, id: number, p: number[], done: boolean }
 		| { t: 'delete', ids: [string, number][] }
+		| { t: 'move', a: string, id: number, dx: number, dy: number }
 		| { t: 'clear' }
 
 /**
@@ -497,6 +561,9 @@ export function applyChange(scene: Scene, change: SceneChange) {
 			break
 		case 'clear':
 			scene.clear()
+			break
+		case 'move':
+			scene.translate(change.a, change.id, change.dx, change.dy)
 			break
 	}
 }

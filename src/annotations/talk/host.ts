@@ -112,6 +112,17 @@ export class Host {
 				}
 				break
 			}
+			case 'move': {
+				// Anyone may move anything, as anyone may erase anything
+				const [author, id] = message.key
+				const moved = scene.translate(author, id, message.dx, message.dy)
+				if (moved && (moved.dx || moved.dy)) {
+					changed = true
+					this.toOverlay({ t: 'move', a: author, id, ...moved })
+					this.broadcast({ op: 'move', key: message.key, ...moved }, from)
+				}
+				break
+			}
 			case 'clear':
 				// Only the presenter clears everything at once
 				if (from === this.channel.sessionId && scene.clear()) {
@@ -148,6 +159,7 @@ export class Host {
 			case 'add':
 			case 'pts':
 			case 'del':
+			case 'move':
 				// Only from those who draw: a stray message must not paint anything
 				if (this.subscribers.has(from) && !('a' in message && message.a !== undefined)) {
 					this.apply(from, message)

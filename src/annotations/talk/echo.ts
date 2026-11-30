@@ -14,7 +14,7 @@
 import type { SceneEntry } from '../scene.ts'
 
 import { COORD_MAX, PATH_TOOLS } from '../protocol.ts'
-import { hitsStroke, paintStroke } from '../scene.ts'
+import { hitsStroke, paintStroke, strokeKey } from '../scene.ts'
 
 /** How long the video takes, before anything is measured */
 const DEFAULT_DELAY = 600
@@ -34,6 +34,15 @@ const DETECT_POINTS = 16
 const MATCH_DISTANCE = 80
 /** The background under a probe must differ this much from the stroke, or it proves nothing */
 const CONTRAST_DISTANCE = 140
+
+/**
+ * Whether the video may still show a change made at a time
+ *
+ * @param at - performance.now() of the change
+ * @param now - performance.now()
+ * @param delay - How long the video takes, in ms
+ */
+export const isNewerThanVideo = (at: number, now: number, delay: number) => now - at <= delay + MARGIN
 
 /**
  * The part of an own stroke the video does not show yet, or null when it shows all of it
@@ -185,6 +194,17 @@ export class VideoDelay {
  * @param tool - Its tool
  */
 function outlinePoints(p: number[], tool: SceneEntry['stroke']['k']): [number, number][] {
+	if (tool === 'text') {
+		// Where the glyphs are is not known here: found by time instead
+		return []
+	}
+	if (PATH_TOOLS.has(tool)) {
+		const count = p.length / 2
+		return Array.from({ length: Math.min(DETECT_POINTS, count) }, (_, i) => {
+			const index = Math.floor((i + 0.5) * count / Math.min(DETECT_POINTS, count))
+			return [p[index * 2]! / COORD_MAX, p[index * 2 + 1]! / COORD_MAX] as [number, number]
+		})
+	}
 	const [ax, ay, bx, by] = [p[0]! / COORD_MAX, p[1]! / COORD_MAX, p[2]! / COORD_MAX, p[3]! / COORD_MAX]
 	const points: [number, number][] = []
 	for (let i = 0; i < DETECT_POINTS; i++) {
@@ -276,7 +296,7 @@ function makeCanvas(width: number, height: number) {
 }
 
 /**
- * While a shape is dragged, the video shows it a moment behind the pointer: one rectangle
+ * While a shape is drawn or any stroke is moved, the video shows it a moment behind the pointer: one rectangle
  * following the other. The copies the video may be showing are known exactly - they were drawn
  * here - so only they are cut out: thin bands along their lines, filled with the video as it
  * was there without the shape. Everything else stays live video, movement under the shape
@@ -284,16 +304,16 @@ function makeCanvas(width: number, height: number) {
  * go, the cut-out goes and the video takes over.
  */
 export class ShapeCovers {
-	private readonly covers = new Map<number, Cover>()
+	private readonly covers = new Map<string, Cover>()
 
 	constructor(private readonly video: HTMLVideoElement) {}
 
 	/**
-	 * A shape starts being dragged: the video has no copy of it yet
+	 * A shape starts being drawn or a stroke being moved: the video has no copy of it there yet
 	 *
-	 * @param id - Its stroke id
+	 * @param key - The stroke, see strokeKey
 	 */
-	start(id: number) {
+	start(key: string) {
 		const { videoWidth, videoHeight } = this.video
 		if (!videoWidth || !videoHeight) {
 			return
@@ -305,7 +325,7 @@ export class ShapeCovers {
 			return
 		}
 		const detect = makeCanvas(DETECT_WIDTH, Math.round(DETECT_WIDTH * videoHeight / videoWidth))
-		this.covers.set(id, { background, mask: makeCanvas(videoWidth, videoHeight), scratch: makeCanvas(videoWidth, videoHeight), detect, versions: [] })
+		this.covers.set(key, { background, mask: makeCanvas(videoWidth, videoHeight), scratch: makeCanvas(videoWidth, videoHeight), detect, versions: [] })
 	}
 
 	/**
@@ -318,7 +338,7 @@ export class ShapeCovers {
 	 * @param delay - How long the video takes, in ms
 	 */
 	paint(ctx: CanvasRenderingContext2D, entry: SceneEntry, width: number, height: number, delay: number) {
-		const cover = this.covers.get(entry.stroke.id)
+		const cover = this.covers.get(strokeKey(entry.author, entry.stroke.id))
 		if (!cover) {
 			return
 		}
@@ -445,10 +465,10 @@ export class ShapeCovers {
 	}
 
 	/**
-	 * @param id - The shape the video shows now
+	 * @param key - The stroke the video shows where it is now, see strokeKey
 	 */
-	drop(id: number) {
-		this.covers.delete(id)
+	drop(key: string) {
+		this.covers.delete(key)
 	}
 
 	clear() {

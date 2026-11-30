@@ -13,8 +13,8 @@ import { t } from '@nextcloud/l10n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AnnotationToolbar from './AnnotationToolbar.vue'
 import { LIMITS, PATH_TOOLS, TOOLS } from '../protocol.ts'
-import { paintStroke } from '../scene.ts'
-import { echoPart, ShapeCovers, VideoDelay } from './echo.ts'
+import { paintStroke, strokeBounds, strokeKey } from '../scene.ts'
+import { echoPart, isNewerThanVideo, ShapeCovers, VideoDelay } from './echo.ts'
 import { COLORS, DEFAULT_COLORS, hasColor, LASER_COLOR, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES } from './tools.ts'
 
 /*
@@ -146,6 +146,14 @@ function toFrame(event: { clientX: number, clientY: number }) {
 }
 
 const isPainting = ref(false)
+/** The stroke picked with the move tool, shown with a frame around it */
+const selected = ref<[string, number] | null>(null)
+/** Where the pointer was at the last step of a move */
+let lastMovePoint = { x: 0, y: 0 }
+watch(tool, () => {
+	selected.value = null
+	requestPaint()
+})
 /** The text being typed, where it goes */
 const textInput = ref<{ x: number, y: number, left: number, top: number, value: string } | null>(null)
 const textArea = ref<HTMLTextAreaElement | null>(null)
@@ -180,6 +188,20 @@ function onPointerDown(event: PointerEvent) {
 			isPainting.value = true
 			eraseAt(point)
 			break
+		case 'move': {
+			const key = props.viewer.pick(point.x, point.y, point.frame.width / point.frame.height, 8 / point.frame.height)
+			selected.value = key
+			requestPaint()
+			if (!key) {
+				return
+			}
+			isPainting.value = true
+			lastMovePoint = { x: point.x, y: point.y }
+			props.viewer.beginMove(key)
+			// The stroke lags behind in the video where it is dragged from: see ShapeCovers
+			shapeCovers?.start(strokeKey(key[0], key[1]))
+			break
+		}
 		case 'text': {
 			const rootRect = root.value!.getBoundingClientRect()
 			textInput.value = { x: point.x, y: point.y, left: event.clientX - rootRect.left, top: event.clientY - rootRect.top, value: '' }
@@ -192,7 +214,7 @@ function onPointerDown(event: PointerEvent) {
 			const id = props.viewer.begin(tool.value, colorFor(tool.value), widthFor(tool.value), point.x, point.y)
 			// A shape lags behind in the video while it is dragged: see ShapeCovers
 			if (id !== null && !PATH_TOOLS.has(tool.value)) {
-				shapeCovers?.start(id)
+				shapeCovers?.start(strokeKey(props.viewer.sessionId, id))
 			}
 		}
 	}
@@ -231,6 +253,9 @@ function onPointerMove(event: PointerEvent) {
 			if (point.inside) {
 				eraseAt(point)
 			}
+		} else if (tool.value === 'move') {
+			props.viewer.moveBy(point.x - lastMovePoint.x, point.y - lastMovePoint.y)
+			lastMovePoint = { x: point.x, y: point.y }
 		} else {
 			props.viewer.move(point.x, point.y)
 		}
@@ -245,7 +270,9 @@ function onPointerUp() {
 		return
 	}
 	isPainting.value = false
-	if (tool.value !== 'eraser') {
+	if (tool.value === 'move') {
+		props.viewer.endMove()
+	} else if (tool.value !== 'eraser') {
 		props.viewer.end()
 	}
 }
@@ -303,6 +330,11 @@ function onKeyDown(event: KeyboardEvent) {
 	} else if (mod && event.code === 'KeyY') {
 		event.preventDefault()
 		props.viewer.redo()
+	} else if ((event.key === 'Delete' || event.key === 'Backspace') && selected.value) {
+		event.preventDefault()
+		props.viewer.remove(selected.value)
+		selected.value = null
+		requestPaint()
 	} else if (event.key === 'Escape' && tool.value !== 'cursor') {
 		event.preventDefault()
 		tool.value = 'cursor'
@@ -348,18 +380,42 @@ function paintEcho() {
 	ctx.rect(0, 0, frame.width, frame.height)
 	ctx.clip()
 	const delay = videoDelay?.delay ?? 0
+	const dragged = isPainting.value && tool.value === 'move' && selected.value ? strokeKey(...selected.value) : null
 	for (const entry of props.viewer.scene.value.entries.values()) {
-		if (entry.author !== me) {
+		const key = strokeKey(entry.author, entry.stroke.id)
+		// A moved stroke, of anyone: where it is now, over the lagging copy in the video
+		const movedAt = props.viewer.movedAt.get(key)
+		if (key === dragged || (movedAt !== undefined && isNewerThanVideo(movedAt, now, delay))) {
+			shapeCovers?.paint(ctx, entry, frame.width, frame.height, delay)
+			paintStroke(ctx, entry, frame.width, frame.height, now)
+			pending = true
 			continue
 		}
-		const part = echoPart(entry, now, delay)
+		if (movedAt !== undefined) {
+			props.viewer.movedAt.delete(key)
+		}
+		const part = entry.author === me ? echoPart(entry, now, delay) : null
 		if (part) {
 			shapeCovers?.paint(ctx, entry, frame.width, frame.height, delay)
 			paintStroke(ctx, part, frame.width, frame.height, now)
 			pending = true
 		} else {
-			shapeCovers?.drop(entry.stroke.id)
+			shapeCovers?.drop(key)
 		}
+	}
+	// A frame around the stroke picked with the move tool: here only, never in the video
+	const picked = selected.value && props.viewer.scene.value.get(...selected.value)
+	if (picked) {
+		const box = strokeBounds(picked.stroke, frame.width / frame.height)
+		const margin = picked.stroke.w / 1000 * frame.height / 2 + 4
+		ctx.save()
+		ctx.setLineDash([5, 4])
+		ctx.lineWidth = 1.5
+		ctx.strokeStyle = '#ffffff'
+		ctx.shadowColor = 'rgba(0, 0, 0, 0.8)'
+		ctx.shadowBlur = 2
+		ctx.strokeRect(box.x0 * frame.width - margin, box.y0 * frame.height - margin, (box.x1 - box.x0) * frame.width + margin * 2, (box.y1 - box.y0) * frame.height + margin * 2)
+		ctx.restore()
 	}
 	ctx.restore()
 	// Keep painting until the video shows all of the own strokes
@@ -563,6 +619,10 @@ const cursorClass = computed(() => `annotation-layer__surface--${tool.value}`)
 
 .annotation-layer__surface--eraser {
 	cursor: cell;
+}
+
+.annotation-layer__surface--move {
+	cursor: move;
 }
 
 .annotation-layer__text {
