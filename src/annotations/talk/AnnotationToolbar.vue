@@ -24,13 +24,14 @@ import IconRectangleOutline from 'vue-material-design-icons/RectangleOutline.vue
 import IconRedo from 'vue-material-design-icons/Redo.vue'
 import IconTrashCanOutline from 'vue-material-design-icons/TrashCanOutline.vue'
 import IconUndo from 'vue-material-design-icons/Undo.vue'
-import { COLORS } from './tools.ts'
+import { COLORS, hasColor } from './tools.ts'
 
 const props = defineProps<{
 	tool: ToolbarTool
-	color: string
-	/** 0 thin, 1 medium, 2 thick: see tools.ts */
-	size: number
+	/** Colour of each tool */
+	colors: Partial<Record<ToolbarTool, string>>
+	/** Thickness of each tool: 0 thin, 1 medium, 2 thick, see tools.ts */
+	sizes: Partial<Record<ToolbarTool, number>>
 	canUndo: boolean
 	canRedo: boolean
 	canClear: boolean
@@ -40,8 +41,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
 	'update:tool': [tool: ToolbarTool]
-	'update:color': [color: string]
-	'update:size': [size: number]
+	color: [tool: ToolbarTool, color: string]
+	size: [tool: ToolbarTool, size: number]
 	undo: []
 	redo: []
 	clear: []
@@ -203,9 +204,9 @@ function pick(group: Group, tool: ToolbarTool) {
 				@click="onGroupClick(group)">
 				<component :is="shown(group).icon" :size="20" />
 				<span
-					v-if="group.options"
+					v-if="hasColor(shown(group).tool)"
 					class="annotation-toolbar__color-dot"
-					:style="{ backgroundColor: color }" />
+					:style="{ backgroundColor: colors[shown(group).tool] }" />
 			</button>
 
 			<Teleport to="body">
@@ -227,16 +228,16 @@ function pick(group: Group, tool: ToolbarTool) {
 							<component :is="item.icon" :size="20" />
 						</button>
 					</div>
-					<div class="annotation-toolbar__row">
+					<div v-if="hasColor(tool)" class="annotation-toolbar__row">
 						<button
 							v-for="value in COLORS"
 							:key="value"
 							type="button"
 							class="annotation-toolbar__swatch"
-							:class="{ 'annotation-toolbar__swatch--active': value === color }"
+							:class="{ 'annotation-toolbar__swatch--active': value === colors[tool] }"
 							:style="{ backgroundColor: value }"
 							:aria-label="value"
-							@click="emit('update:color', value)" />
+							@click="emit('color', tool, value)" />
 					</div>
 					<div class="annotation-toolbar__row">
 						<button
@@ -244,10 +245,10 @@ function pick(group: Group, tool: ToolbarTool) {
 							:key="index"
 							type="button"
 							class="annotation-toolbar__button"
-							:class="{ 'annotation-toolbar__button--active': index === size }"
+							:class="{ 'annotation-toolbar__button--active': index === sizes[tool] }"
 							:aria-label="label"
 							:title="label"
-							@click="emit('update:size', index)">
+							@click="emit('size', tool, index)">
 							<span class="annotation-toolbar__size" :style="{ width: `${4 + index * 4}px`, height: `${4 + index * 4}px` }" />
 						</button>
 					</div>

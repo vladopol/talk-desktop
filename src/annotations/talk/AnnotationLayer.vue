@@ -12,10 +12,10 @@ import type { Viewer } from './viewer.ts'
 import { t } from '@nextcloud/l10n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AnnotationToolbar from './AnnotationToolbar.vue'
-import { LIMITS } from '../protocol.ts'
+import { LIMITS, PATH_TOOLS, TOOLS } from '../protocol.ts'
 import { paintStroke } from '../scene.ts'
-import { echoPart, VideoDelay } from './echo.ts'
-import { COLORS, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES } from './tools.ts'
+import { echoPart, ShapeCovers, VideoDelay } from './echo.ts'
+import { COLORS, DEFAULT_COLORS, hasColor, LASER_COLOR, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES } from './tools.ts'
 
 /*
  * Over the big screen share of another participant: the surface to draw on, the drawer's own
@@ -37,35 +37,54 @@ const topBar = computed(() => props.toolbarSlot.value)
 
 const STORAGE_KEY = 'talk-desktop:annotations'
 
-/** The settings of the toolbar, kept between calls */
+/** The settings of the toolbar, kept between calls: a colour and a thickness per tool */
 function loadSettings() {
+	const colors: Partial<Record<ToolbarTool, string>> = { ...DEFAULT_COLORS }
+	const sizes: Partial<Record<ToolbarTool, number>> = {}
+	let position: { x: number, y: number } | null = null
 	try {
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- checked field by field
 		const saved: any = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') ?? {}
-		return {
-			color: COLORS.includes(saved.color) ? saved.color as string : COLORS[0]!,
-			size: [0, 1, 2].includes(saved.size) ? saved.size as number : 1,
-			position: typeof saved.position?.x === 'number' && typeof saved.position?.y === 'number' ? saved.position as { x: number, y: number } : null,
+		for (const name of Object.keys(DEFAULT_COLORS) as ToolbarTool[]) {
+			if (COLORS.includes(saved.colors?.[name])) {
+				colors[name] = saved.colors[name]
+			}
+		}
+		for (const name of TOOLS) {
+			if ([0, 1, 2].includes(saved.sizes?.[name])) {
+				sizes[name] = saved.sizes[name]
+			}
+		}
+		if (typeof saved.position?.x === 'number' && typeof saved.position?.y === 'number') {
+			position = saved.position
 		}
 	} catch {
-		return { color: COLORS[0]!, size: 1, position: null }
+		// Only a convenience
 	}
+	return { colors, sizes, position }
 }
 const settings = loadSettings()
 
 const tool = ref<ToolbarTool>('pen')
-const color = ref(settings.color)
-const size = ref(settings.size)
+const colors = ref(settings.colors)
+const sizes = ref(settings.sizes)
 /** Position of the toolbar in the layer, as fractions of its free space; null: top centre */
 const position = ref(settings.position)
 
-watch([color, size, position], () => {
+watch([colors, sizes, position], () => {
 	try {
-		localStorage.setItem(STORAGE_KEY, JSON.stringify({ color: color.value, size: size.value, position: position.value }))
+		localStorage.setItem(STORAGE_KEY, JSON.stringify({ colors: colors.value, sizes: sizes.value, position: position.value }))
 	} catch {
 		// Only a convenience
 	}
-})
+}, { deep: true })
+
+/**
+ * @param drawTool - A tool that draws
+ */
+function colorFor(drawTool: AnTool) {
+	return hasColor(drawTool) ? colors.value[drawTool] ?? DEFAULT_COLORS[drawTool]! : LASER_COLOR
+}
 
 const drawing = computed(() => props.viewer.view.drawing && props.viewer.view.presenter === props.presenter)
 const canClear = computed(() => {
@@ -76,6 +95,10 @@ const canClear = computed(() => {
 	}
 	return false
 })
+
+/** How long the video takes, and the covers of shapes being dragged: see echo.ts */
+let videoDelay: VideoDelay | null = null
+let shapeCovers: ShapeCovers | null = null
 
 const root = ref<HTMLElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -131,7 +154,7 @@ const textArea = ref<HTMLTextAreaElement | null>(null)
  * @param drawTool - A tool that draws
  */
 function widthFor(drawTool: AnTool) {
-	return (drawTool === 'marker' ? MARKER_WIDTHS : drawTool === 'text' ? TEXT_SIZES : LINE_WIDTHS)[size.value]!
+	return (drawTool === 'marker' ? MARKER_WIDTHS : drawTool === 'text' ? TEXT_SIZES : LINE_WIDTHS)[sizes.value[drawTool] ?? 1]!
 }
 
 /**
@@ -164,8 +187,14 @@ function onPointerDown(event: PointerEvent) {
 			return
 		}
 		default:
+		{
 			isPainting.value = true
-			props.viewer.begin(tool.value, color.value, widthFor(tool.value), point.x, point.y)
+			const id = props.viewer.begin(tool.value, colorFor(tool.value), widthFor(tool.value), point.x, point.y)
+			// A shape lags behind in the video while it is dragged: see ShapeCovers
+			if (id !== null && !PATH_TOOLS.has(tool.value)) {
+				shapeCovers?.start(id)
+			}
+		}
 	}
 	const surface = event.currentTarget as HTMLElement
 	surface.setPointerCapture(event.pointerId)
@@ -228,7 +257,7 @@ function commitText() {
 	const input = textInput.value
 	textInput.value = null
 	if (input?.value.trim()) {
-		props.viewer.text(input.value, color.value, widthFor('text'), input.x, input.y)
+		props.viewer.text(input.value, colorFor('text'), widthFor('text'), input.x, input.y)
 	}
 }
 
@@ -249,7 +278,7 @@ const textStyle = computed(() => {
 	const frame = frameRect()
 	const fontSize = frame ? widthFor('text') / 1000 * frame.height : 16
 	return textInput.value
-		? { left: `${textInput.value.left}px`, top: `${textInput.value.top}px`, color: color.value, fontSize: `${fontSize}px` }
+		? { left: `${textInput.value.left}px`, top: `${textInput.value.top}px`, color: colorFor('text'), fontSize: `${fontSize}px` }
 		: {}
 })
 
@@ -285,7 +314,6 @@ function onKeyDown(event: KeyboardEvent) {
  * echo.ts. How long the video takes is measured while drawing.
  */
 let frameRequest: number | null = null
-let videoDelay: VideoDelay | null = null
 
 /**
  * Paint the part of the own strokes the video does not show yet
@@ -326,8 +354,11 @@ function paintEcho() {
 		}
 		const part = echoPart(entry, now, delay)
 		if (part) {
+			shapeCovers?.paint(ctx, entry, frame.width, frame.height)
 			paintStroke(ctx, part, frame.width, frame.height, now)
 			pending = true
+		} else {
+			shapeCovers?.drop(entry.stroke.id)
 		}
 	}
 	ctx.restore()
@@ -420,6 +451,7 @@ const resizeObserver = new ResizeObserver(() => {
 
 onMounted(() => {
 	videoDelay = new VideoDelay(props.video)
+	shapeCovers = new ShapeCovers(props.video)
 	props.viewer.setPresenter(props.presenter)
 	resizeObserver.observe(props.video)
 	if (root.value) {
@@ -431,6 +463,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
 	videoDelay?.destroy()
 	videoDelay = null
+	shapeCovers?.clear()
+	shapeCovers = null
 	resizeObserver.disconnect()
 	window.removeEventListener('keydown', onKeyDown)
 	if (frameRequest !== null) {
@@ -481,12 +515,14 @@ const cursorClass = computed(() => `annotation-layer__surface--${tool.value}`)
 				:style="topBar ? undefined : toolbarStyle">
 				<AnnotationToolbar
 					v-model:tool="tool"
-					v-model:color="color"
-					v-model:size="size"
+					:colors="colors"
+					:sizes="sizes"
 					:docked="!!topBar"
 					:canUndo="viewer.view.canUndo"
 					:canRedo="viewer.view.canRedo"
 					:canClear="canClear"
+					@color="(name, value) => colors[name] = value"
+					@size="(name, value) => sizes[name] = value"
 					@undo="viewer.undo()"
 					@redo="viewer.redo()"
 					@clear="viewer.clearAll()"
