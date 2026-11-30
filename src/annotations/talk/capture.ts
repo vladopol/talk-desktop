@@ -31,6 +31,14 @@ type LegacyDesktopConstraints = {
 /** The fastest a scene change is repainted, while the shared screen itself does not change */
 const MAX_REPAINT_FPS = 30
 
+/**
+ * Each frame's timestamp is set back by up to this much, at random. The RTP timestamps the
+ * viewers get follow the timestamps of the frames, so this pattern lets a drawer find out which
+ * frame it is shown, see videoSync.ts. Back, not ahead: WebRTC holds a timestamp in the future
+ * back to the time now, which would break the pattern.
+ */
+const TIMESTAMP_JITTER = 8000
+
 /** The sourceId of the screensharing dialog for all the screens at once */
 const ENTIRE_DESKTOP_SOURCE_ID = 'entire-desktop:0:0'
 
@@ -73,11 +81,20 @@ class Compositor {
 	private keepAliveTimer: number
 	private lastRepaint = 0
 	private stopped = false
+	/**
+	 * Whether every frame goes through the canvas, strokes or not: while someone draws. WebRTC
+	 * takes the RTP timestamp of a frame passed on as captured from the capture, of a frame from
+	 * the canvas from its timestamp, and smooths the difference over some 100 frames: switching
+	 * between the two throws the RTP timestamps off the timestamps for seconds. See videoSync.ts.
+	 */
+	alwaysPainted = false
 
 	constructor(
-		private readonly source: MediaStreamTrack,
+		readonly source: MediaStreamTrack,
 		private readonly scene: Scene,
 		private readonly onStop: (compositor: Compositor) => void,
+		/** Every frame sent: its timestamp in µs, and whether the strokes are painted into it */
+		private readonly onFrame: (timestamp: number, painted: boolean) => void,
 	) {
 		this.generator = new MediaStreamTrackGenerator({ kind: 'video' })
 		// A generated track is not a screencast to WebRTC any more: say that sharpness matters
@@ -139,10 +156,10 @@ class Compositor {
 
 	/**
 	 * A timestamp in microseconds that always grows: repainted frames come between the frames
-	 * of the screen
+	 * of the screen. Set back at random, see TIMESTAMP_JITTER.
 	 */
 	private nextTimestamp() {
-		this.lastTimestamp = Math.max(Math.round(performance.now() * 1000), this.lastTimestamp + 1)
+		this.lastTimestamp = Math.max(Math.round(performance.now() * 1000 - Math.random() * TIMESTAMP_JITTER), this.lastTimestamp + 1)
 		return this.lastTimestamp
 	}
 
@@ -164,9 +181,10 @@ class Compositor {
 			this.overlayDirty = true
 		}
 		const hasStrokes = this.scene.size > 0
+		const painted = hasStrokes || this.alwaysPainted
 
 		let output: VideoFrame
-		if (!hasStrokes) {
+		if (!painted) {
 			// Nothing to paint: the frame goes on as it is
 			output = new VideoFrame(frame, { timestamp: this.nextTimestamp() })
 		} else {
@@ -191,7 +209,9 @@ class Compositor {
 			output = new VideoFrame(this.canvas, { timestamp: this.nextTimestamp() })
 		}
 		this.painted = hasStrokes
+		const timestamp = output.timestamp
 		this.writer.write(output).catch(() => output.close())
+		this.onFrame(timestamp, painted)
 
 		if (this.scene.isAnimated(performance.now())) {
 			this.scheduleRepaint()
@@ -244,13 +264,32 @@ class Compositor {
  */
 export class AnnotationCapture {
 	private compositor: Compositor | null = null
+	private alwaysPainted = false
 	private sharedSourceId: string | null = null
 	private readonly listeners = new Set<(sharing: boolean) => void>()
+	private readonly frameListeners = new Set<(timestamp: number, painted: boolean) => void>()
 
 	constructor(readonly scene: Scene) {}
 
 	get sharing() {
 		return this.compositor !== null
+	}
+
+	/**
+	 * The captured screen as it is, without the strokes: for the presenter to draw over where
+	 * there is no window over the screen
+	 *
+	 * @return A clone of the captured track, to be stopped by the caller, or null
+	 */
+	cloneSource(): MediaStreamTrack | null {
+		const source = this.compositor?.source
+		return source && source.readyState === 'live' ? source.clone() : null
+	}
+
+	/** The size of the captured frames, when known */
+	get captureSize(): { width: number, height: number } | null {
+		const { width, height } = this.compositor?.source.getSettings() ?? {}
+		return width && height ? { width, height } : null
 	}
 
 	/** The sourceId being shared, or null */
@@ -267,9 +306,30 @@ export class AnnotationCapture {
 		return () => this.listeners.delete(listener)
 	}
 
+	/**
+	 * @param listener - Called for every frame sent, with its timestamp in µs and whether the
+	 *                   strokes are painted into it
+	 * @return Unsubscribe
+	 */
+	onFrame(listener: (timestamp: number, painted: boolean) => void) {
+		this.frameListeners.add(listener)
+		return () => this.frameListeners.delete(listener)
+	}
+
 	/** The strokes changed */
 	invalidate() {
 		this.compositor?.invalidate()
+	}
+
+	/**
+	 * @param on - Whether every frame goes through the canvas: while someone draws, see
+	 *             Compositor.alwaysPainted
+	 */
+	setAlwaysPainted(on: boolean) {
+		this.alwaysPainted = on
+		if (this.compositor) {
+			this.compositor.alwaysPainted = on
+		}
 	}
 
 	/**
@@ -311,7 +371,12 @@ export class AnnotationCapture {
 					this.scene.clear()
 					this.notify()
 				}
+			}, (timestamp, painted) => {
+				for (const listener of this.frameListeners) {
+					listener(timestamp, painted)
+				}
 			})
+			compositor.alwaysPainted = this.alwaysPainted
 			this.compositor = compositor
 			this.sharedSourceId = sourceId
 			this.notify()

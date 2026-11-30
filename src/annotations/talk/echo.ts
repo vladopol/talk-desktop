@@ -9,39 +9,25 @@
  * newest part is painted over the video - and only that part: what the video shows already is
  * left to it, or the line would be there twice, one copy a little behind the other.
  *
- * What the video shows is found in its frames where it can be (a pen or laser line, see
- * VideoTap.follow), otherwise it is reckoned by the time of the video: how long it takes, from
- * the time of its newest frame. A video that stands still for seconds, as it does when the
- * presenter's computer cannot keep up, takes nothing over meanwhile.
+ * What the video shows is known from the presenter: it tells which own changes each frame
+ * carries, and the frame shown is found by its RTP timestamp (videoSync.ts). Until the frames are
+ * matched, or with a presenter that does not tell, it is reckoned by the time of the video.
  * See ANNOTATIONS.md, "Viewer side".
  */
 
+import type { AnStroke } from '../protocol.ts'
 import type { SceneEntry } from '../scene.ts'
-import type { VideoTap } from './videoTap.ts'
+import type { SentVersion } from './viewer.ts'
 
-import { COORD_MAX, LIMITS, PATH_TOOLS } from '../protocol.ts'
-import { labelBox, paintStroke, strokeKey } from '../scene.ts'
-import { hexToRgb } from './videoTap.ts'
+import { LIMITS, PATH_TOOLS } from '../protocol.ts'
+import { labelBox, paintStroke, strokeBounds, strokeKey } from '../scene.ts'
 
-/** How long the video takes, before anything is measured */
-const DEFAULT_DELAY = 600
-const MIN_DELAY = 100
-const MAX_DELAY = 3000
+/** How long the video takes, reckoned while its frames are not matched */
+export const FALLBACK_DELAY = 800
 /** Painted a bit longer than the video takes: a gap between the copies looks worse than an overlap */
 const MARGIN = 200
-/**
- * Probes of the delay are this far apart at least. They cost nothing here (see videoTap.ts), so
- * the delay follows the call closely.
- */
-const PROBE_INTERVAL = 250
-/** How many measurements the delay is taken from */
-const MEASUREMENTS = 5
-/** Copies drawn this long before the video's delay are still looked for in it */
-const CUT_SLACK = 500
 /** Whatever the video shows or not, the own copy of a change goes after this */
-const ECHO_LIMIT = 10_000
-/** The tools whose lines are followed in the video: the highlighter is translucent, its colour there is not its own */
-export const FOLLOWED_TOOLS: ReadonlySet<string> = new Set(['pen', 'laser'])
+export const ECHO_LIMIT = 10_000
 
 /** When the video shows a change, reckoned by time */
 export type VideoTime = {
@@ -66,7 +52,7 @@ export const isNewerThanVideo = (at: number, time: VideoTime) => Math.min(time.c
  *
  * @param entry - An own stroke
  * @param time - The time of the video
- * @param shown - How many points of a path the video shows, when they are followed in it
+ * @param shown - How many points of a path the video shows, when that is known
  */
 export function echoPart(entry: SceneEntry, time: VideoTime, shown?: number): Pick<SceneEntry, 'stroke' | 'times'> | null {
 	if (!PATH_TOOLS.has(entry.stroke.k) || !entry.times) {
@@ -96,94 +82,33 @@ export function echoPart(entry: SceneEntry, time: VideoTime, shown?: number): Pi
 }
 
 /**
- * Measures how long the video takes to show an own stroke: the colour of the video under a new
- * point of it is watched until it turns into the stroke's colour. The pixels are read by the
- * worker of the VideoTap, never here.
+ * @param versions - How the own changes sent left a stroke, oldest first
+ * @param shownN - The last own change the video shows
+ * @return The index of the version the video shows, or -1 when it shows none of them yet
  */
-export class VideoDelay {
-	delay = DEFAULT_DELAY
-	private probing = false
-	/** The last measurements: the delay is the longest of them, see measured */
-	private readonly measurements: number[] = []
-	/** When the last probe started */
-	private lastProbe = -Infinity
-	/** The last shape offered: only its first corner is probed, when it starts */
-	private lastShape: SceneEntry | null = null
-
-	constructor(private readonly tap: VideoTap) {}
-
-	/**
-	 * A point was just drawn: watch for it, unless a point is watched already
-	 *
-	 * @param entry - The own stroke it belongs to
-	 */
-	offer(entry: SceneEntry) {
-		const { stroke } = entry
-		let x: number
-		let y: number
-		if (stroke.k === 'pen' || stroke.k === 'laser') {
-			// The highlighter is translucent: its colour in the video is not its own. The head of a
-			// laser is at full colour.
-			if (stroke.p.length < 2) {
-				return
-			}
-			x = stroke.p[stroke.p.length - 2]!
-			y = stroke.p[stroke.p.length - 1]!
-		} else if (stroke.k === 'rect' || stroke.k === 'line' || stroke.k === 'arrow') {
-			// The corner a shape is dragged from stays where it is: the video has it from the
-			// first part of the shape on
-			const first = this.lastShape?.author !== entry.author || this.lastShape.stroke.id !== stroke.id
-			this.lastShape = entry
-			if (!first) {
-				return
-			}
-			x = stroke.p[0]!
-			y = stroke.p[1]!
-		} else {
-			return
+export function shownIndex(versions: SentVersion[], shownN: number) {
+	for (let i = versions.length - 1; i >= 0; i--) {
+		if (versions[i]!.n <= shownN) {
+			return i
 		}
-		const now = performance.now()
-		if (this.probing || now - this.lastProbe < PROBE_INTERVAL) {
-			return
-		}
-		this.probing = true
-		this.lastProbe = now
-		this.tap.probe(x / COORD_MAX, y / COORD_MAX, hexToRgb(stroke.c), now).then((at) => {
-			this.probing = false
-			if (at !== null) {
-				this.measured(at - now)
-			}
-		})
 	}
-
-	/**
-	 * @param delay - How long the video took to show a point
-	 */
-	private measured(delay: number) {
-		this.measurements.push(Math.min(Math.max(delay, MIN_DELAY), MAX_DELAY))
-		this.measurements.splice(0, this.measurements.length - MEASUREMENTS)
-		// The longest of the last ones: a delay taken too long only lets the own copy and the
-		// video overlap where they are the same; too short, it leaves a gap between them, and the
-		// video fills it in later - a piece of line appearing on its own
-		this.delay = Math.max(...this.measurements)
-	}
+	return -1
 }
 
 /**
- * Whether two positions of a stroke are the same. A shape gets a new array on every pointer
- * move, also when it lands on the same spot.
- *
- * @param a - Points
- * @param b - Other points
+ * @param a - A stroke
+ * @param b - Another one
  */
-function samePoints(a: number[], b: number[]) {
-	return a === b || (a.length === b.length && a.length <= 4 && a.every((value, i) => value === b[i]))
+export function sameStroke(a: AnStroke, b: AnStroke) {
+	return a === b || (a.c === b.c && a.w === b.w && a.t === b.t && a.p.length === b.p.length && a.p.every((value, i) => value === b.p[i]))
 }
 
 /** Extra width of the cut-out around a copy of the shape, in pixels of the video: the codec blurs edges */
 const CUT_MARGIN = 8
 /** The name next to a copy is cut out this much wider: the presenter's system may have another font */
 const LABEL_SLACK = 1.15
+/** Without the frames matched, copies drawn this close to when the video should show them are cut out */
+const FALLBACK_WINDOW = 250
 
 type Canvases = {
 	/** The video without the shape: kept up to date wherever no copy of the shape is */
@@ -192,13 +117,7 @@ type Canvases = {
 	scratch: HTMLCanvasElement
 }
 
-type Cover = Canvases & {
-	/** Every position of the shape while it was dragged, with when it was drawn */
-	versions: { id: number, p: number[], at: number }[]
-	nextId: number
-	/** Whether the worker of the VideoTap looks for the copies */
-	tapped: boolean
-}
+type Rect = { x: number, y: number, width: number, height: number }
 
 /**
  * @param width - Pixels
@@ -213,27 +132,27 @@ function makeCanvas(width: number, height: number) {
 
 /**
  * While a shape is drawn or any stroke is moved, the video shows it a moment behind the
- * pointer: one rectangle following the other. The copies the video may be showing are known
- * exactly - they were drawn here - so only they are cut out: thin bands along their lines,
- * filled with the video as it was there without the shape. Everything else stays live video,
- * movement under the shape included. The shape as it is now goes on top. Once the video shows
- * the shape where it was let go, the cut-out goes and the video takes over.
+ * pointer: one rectangle following the other. The copies the video shows are known exactly -
+ * they were sent from here, and the presenter tells which of them each frame carries - so only
+ * they are cut out: thin bands along their lines, filled with the video as it was there
+ * without the shape. Everything else stays live video, movement under the shape included. The
+ * shape as it is now goes on top. Once the video shows the shape where it was let go, the
+ * cut-out goes and the video takes over.
  *
  * The author's name the presenter paints next to a stroke being drawn lags behind just the
  * same, so it is cut out with each copy. Otherwise the background would keep it, and the bands
  * would show old names along the way the shape took.
  *
- * Nothing here reads pixels: the canvases stay on the GPU. Which copies a frame shows is found
- * by the worker of the VideoTap.
+ * Nothing here reads pixels: the canvases stay on the GPU, and only the area around the copies
+ * is redrawn.
  */
 export class ShapeCovers {
-	private readonly covers = new Map<string, Cover>()
+	private readonly covers = new Map<string, Canvases>()
 	/** The canvases of the last cover, for the next one: they are as large as the video */
 	private spare: Canvases | null = null
 
 	constructor(
 		private readonly video: HTMLVideoElement,
-		private readonly tap: VideoTap,
 		/** The name of an author as the presenter shows it, or '' */
 		private readonly nameOf: (author: string) => string,
 	) {}
@@ -242,8 +161,9 @@ export class ShapeCovers {
 	 * A shape starts being drawn or a stroke being moved: the video has no copy of it there yet
 	 *
 	 * @param key - The stroke, see strokeKey
+	 * @param stroke - A stroke being moved, as the video shows it now
 	 */
-	start(key: string) {
+	start(key: string, stroke?: AnStroke) {
 		const { videoWidth, videoHeight } = this.video
 		if (!videoWidth || !videoHeight) {
 			return
@@ -254,144 +174,190 @@ export class ShapeCovers {
 		const canvases = spare ?? { background: makeCanvas(videoWidth, videoHeight), mask: makeCanvas(videoWidth, videoHeight), scratch: makeCanvas(videoWidth, videoHeight) }
 		try {
 			const ctx = canvases.background.getContext('2d')!
+			ctx.globalCompositeOperation = 'source-over'
 			ctx.clearRect(0, 0, videoWidth, videoHeight)
 			ctx.drawImage(this.video, 0, 0, videoWidth, videoHeight)
+			if (stroke) {
+				this.inpaint(canvases, stroke)
+			}
 		} catch {
 			return
 		}
-		this.covers.set(key, { ...canvases, versions: [], nextId: 1, tapped: false })
+		this.covers.set(key, canvases)
 	}
 
 	/**
-	 * Cut the copies of a shape the video may be showing out of the video
+	 * The video never showed what is under a stroke being moved: its band in the background is
+	 * filled from beside it, else the cut-out would show the stroke itself where it was
+	 *
+	 * @param canvases - The background, and a canvas to work in
+	 * @param stroke - The stroke where it is in the background
+	 */
+	private inpaint(canvases: Canvases, stroke: AnStroke) {
+		const { background, scratch } = canvases
+		const w = background.width
+		const h = background.height
+		const band = stroke.w / 1000 * h + CUT_MARGIN * 2
+		const ctx = background.getContext('2d')!
+		ctx.globalCompositeOperation = 'destination-out'
+		paintStroke(ctx, { stroke: { ...stroke, w: stroke.w + CUT_MARGIN * 2 / h * 1000, c: '#000000' } }, w, h, performance.now())
+		// The holes take the background shifted across them, nearest first
+		const scratchCtx = scratch.getContext('2d')!
+		scratchCtx.globalCompositeOperation = 'source-over'
+		scratchCtx.clearRect(0, 0, w, h)
+		scratchCtx.drawImage(background, 0, 0)
+		ctx.globalCompositeOperation = 'destination-over'
+		for (const distance of [band, band * 2]) {
+			for (const [dx, dy] of [[distance, 0], [-distance, 0], [0, distance], [0, -distance]]) {
+				ctx.drawImage(scratch, dx!, dy!)
+			}
+		}
+		ctx.globalCompositeOperation = 'source-over'
+	}
+
+	/**
+	 * Cut the copies of a shape the video shows out of the video
 	 *
 	 * @param ctx - Context of the layer, translated to the frame
-	 * @param entry - The own shape
+	 * @param entry - The shape, as it is now
 	 * @param width - Frame width on the screen
 	 * @param height - Frame height on the screen
-	 * @param time - The time of the video
+	 * @param versions - Its copies the video may still show, oldest first
+	 * @param shown - The index of the one it shows (-1: none yet, it shows the first one or no
+	 *                copy at all), or null when that is not known: then it is reckoned by time
+	 * @param time - The time of the video, for the reckoning
 	 */
-	paint(ctx: CanvasRenderingContext2D, entry: SceneEntry, width: number, height: number, time: VideoTime) {
-		const key = strokeKey(entry.author, entry.stroke.id)
-		const cover = this.covers.get(key)
-		if (!cover) {
+	paint(ctx: CanvasRenderingContext2D, entry: SceneEntry, width: number, height: number, versions: SentVersion[], shown: number | null, time: VideoTime) {
+		const cover = this.covers.get(strokeKey(entry.author, entry.stroke.id))
+		if (!cover || !versions.length) {
 			return
 		}
-		if (!cover.tapped) {
-			cover.tapped = true
-			this.tap.cover(key, hexToRgb(entry.stroke.c))
-		}
-		const { now, delay } = time
-		// What the video shows is reckoned from its newest frame: while it stands still, the
-		// copies it showed then are still there
-		const clock = Math.min(time.clock, now)
-		const last = cover.versions[cover.versions.length - 1]
-		if (!last || !samePoints(last.p, entry.stroke.p)) {
-			const id = cover.nextId++
-			cover.versions.push({ id, p: entry.stroke.p, at: now })
-			this.tap.version(key, id, entry.stroke)
-		}
-
-		// Copies older than the video's delay plus some slack are not in it any more
-		const since = clock - delay - MARGIN - CUT_SLACK
-		let first = cover.versions.findIndex((version) => version.at >= since)
-		first = first === -1 ? cover.versions.length - 1 : Math.max(first - 1, 0)
-		if (first > 0) {
-			cover.versions.splice(0, first)
-			this.tap.forget(key, cover.versions[0]!.id)
-		}
-		const shown = this.findShown(cover, key, clock - delay)
-
 		const { background, mask, scratch } = cover
 		const w = mask.width
 		const h = mask.height
-		const maskCtx = mask.getContext('2d')!
-		maskCtx.clearRect(0, 0, w, h)
-		const wider = entry.stroke.w + CUT_MARGIN / h * 1000
+		const now = time.now
+		// The compositor may show the next frame before the video element tells about it: the
+		// next copy is cut out too
+		const cut = shown === null ? this.reckonShown(versions, time) : versions.slice(Math.max(shown, 0), Math.max(shown, 0) + 2)
 		const name = this.nameOf(entry.author)
+		const maskCtx = mask.getContext('2d')!
+		const wider = (stroke: AnStroke) => ({ stroke: { ...stroke, w: stroke.w + CUT_MARGIN / h * 1000, c: '#000000' } })
+		const labelOf = (stroke: AnStroke): Rect | null => {
+			if (!name) {
+				return null
+			}
+			const box = labelBox(maskCtx, name, stroke, w, h)
+			return { x: box.x - CUT_MARGIN, y: box.y - CUT_MARGIN, width: box.width * LABEL_SLACK + CUT_MARGIN * 2, height: box.height + CUT_MARGIN * 2 }
+		}
+
+		// Only the area of the copies and of the shape now is redrawn
+		const region = this.regionOf([...versions.map((version) => version.stroke), entry.stroke], w, h, labelOf)
+		if (!region) {
+			return
+		}
+		const { x, y, width: rw, height: rh } = region
+
+		maskCtx.clearRect(x, y, rw, rh)
 		maskCtx.fillStyle = '#000000'
-		for (const version of shown) {
-			paintStroke(maskCtx, { stroke: { ...entry.stroke, p: version.p, w: wider, c: '#000000' } }, w, h, now)
-			if (name) {
-				const box = labelBox(maskCtx, name, { ...entry.stroke, p: version.p }, w, h)
-				maskCtx.fillRect(box.x - CUT_MARGIN, box.y - CUT_MARGIN, box.width * LABEL_SLACK + CUT_MARGIN * 2, box.height + CUT_MARGIN * 2)
+		for (const version of cut) {
+			paintStroke(maskCtx, wider(version.stroke), w, h, now)
+			const label = labelOf(version.stroke)
+			if (label) {
+				maskCtx.fillRect(label.x, label.y, label.width, label.height)
 			}
 		}
 		// Where the shape is now, the copy in the video lies under it anyway, painted on top: no
 		// need to cut there. The sides a rectangle keeps while dragged stay live video.
-		// As wide as the cut: narrower, the sides kept while dragging would show stale slivers
-		// along them; this way at most the end of another copy shows a pixel or two at a corner
 		maskCtx.globalCompositeOperation = 'destination-out'
-		paintStroke(maskCtx, { stroke: { ...entry.stroke, w: wider, c: '#000000' } }, w, h, now)
+		paintStroke(maskCtx, wider(entry.stroke), w, h, now)
 		maskCtx.globalCompositeOperation = 'source-over'
 
-		// The background takes the video wherever no copy can be
+		// The background takes the video wherever no copy can be: none of those kept, with their
+		// names. A copy that went into the background would show in the bands later, as stripes
+		// along the way the shape took.
 		const scratchCtx = scratch.getContext('2d')!
 		scratchCtx.globalCompositeOperation = 'source-over'
-		scratchCtx.clearRect(0, 0, w, h)
+		scratchCtx.clearRect(x, y, rw, rh)
 		try {
-			scratchCtx.drawImage(this.video, 0, 0, w, h)
+			scratchCtx.drawImage(this.video, x, y, rw, rh, x, y, rw, rh)
 		} catch {
 			return
 		}
 		scratchCtx.globalCompositeOperation = 'destination-out'
-		scratchCtx.drawImage(mask, 0, 0)
-		// Nor where any copy may be, with its name: the copies the video shows are not always
-		// found, and it shows positions between the ones kept here too. A copy that went into the
-		// background would show in the bands later, as stripes along the way it took.
+		scratchCtx.drawImage(mask, x, y, rw, rh, x, y, rw, rh)
 		scratchCtx.fillStyle = '#000000'
-		for (const version of cover.versions) {
-			paintStroke(scratchCtx, { stroke: { ...entry.stroke, p: version.p, w: wider, c: '#000000' } }, w, h, now)
-			if (name) {
-				const box = labelBox(scratchCtx, name, { ...entry.stroke, p: version.p }, w, h)
-				scratchCtx.fillRect(box.x - CUT_MARGIN, box.y - CUT_MARGIN, box.width * LABEL_SLACK + CUT_MARGIN * 2, box.height + CUT_MARGIN * 2)
+		for (const version of versions) {
+			paintStroke(scratchCtx, wider(version.stroke), w, h, now)
+			const label = labelOf(version.stroke)
+			if (label) {
+				scratchCtx.fillRect(label.x, label.y, label.width, label.height)
 			}
 		}
-		background.getContext('2d')!.drawImage(scratch, 0, 0)
+		background.getContext('2d')!.drawImage(scratch, x, y, rw, rh, x, y, rw, rh)
 
 		// The bands along the copies, from the background
 		scratchCtx.globalCompositeOperation = 'source-over'
-		scratchCtx.clearRect(0, 0, w, h)
-		scratchCtx.drawImage(background, 0, 0)
+		scratchCtx.clearRect(x, y, rw, rh)
+		scratchCtx.drawImage(background, x, y, rw, rh, x, y, rw, rh)
 		scratchCtx.globalCompositeOperation = 'destination-in'
-		scratchCtx.drawImage(mask, 0, 0)
+		scratchCtx.drawImage(mask, x, y, rw, rh, x, y, rw, rh)
 		scratchCtx.globalCompositeOperation = 'source-over'
-		ctx.drawImage(scratch, 0, 0, w, h, 0, 0, width, height)
+		ctx.drawImage(scratch, x, y, rw, rh, x * width / w, y * height / h, rw * width / w, rh * height / h)
 	}
 
 	/**
-	 * The copies of the shape the video shows now, as the worker found them in the newest frame.
-	 * When it found none - the background has the shape's colour, the frame is too blurred, or
-	 * no frame came yet - the copies around the time the video should be showing are taken.
+	 * The area of some strokes with their cut margins and names, in pixels of the video
 	 *
-	 * @param cover - The cover
-	 * @param key - The stroke
-	 * @param expected - When the copy the video should show was drawn
+	 * @param strokes - The strokes
+	 * @param w - Video width
+	 * @param h - Video height
+	 * @param labelOf - The cut-out of a stroke's name
 	 */
-	private findShown(cover: Cover, key: string, expected: number) {
-		const { versions } = cover
-		const found = new Set<number>()
-		const ids = this.tap.found.get(key)
-		if (ids?.size) {
-			versions.forEach((version, index) => {
-				if (ids.has(version.id)) {
-					found.add(index)
-				}
-			})
-		}
-		if (!found.size) {
-			versions.forEach((version, index) => {
-				if (Math.abs(version.at - expected) <= 250) {
-					found.add(index)
-				}
-			})
-			// The one the video showed while the pointer stood still
-			const before = versions.findLastIndex((version) => version.at <= expected)
-			if (before !== -1) {
-				found.add(before)
+	private regionOf(strokes: AnStroke[], w: number, h: number, labelOf: (stroke: AnStroke) => Rect | null): Rect | null {
+		let x0 = Infinity
+		let y0 = Infinity
+		let x1 = -Infinity
+		let y1 = -Infinity
+		for (const stroke of strokes) {
+			const box = strokeBounds(stroke, w / h)
+			const pad = stroke.w / 1000 * h + CUT_MARGIN + 2
+			x0 = Math.min(x0, box.x0 * w - pad)
+			y0 = Math.min(y0, box.y0 * h - pad)
+			x1 = Math.max(x1, box.x1 * w + pad)
+			y1 = Math.max(y1, box.y1 * h + pad)
+			const label = labelOf(stroke)
+			if (label) {
+				x0 = Math.min(x0, label.x)
+				y0 = Math.min(y0, label.y)
+				x1 = Math.max(x1, label.x + label.width)
+				y1 = Math.max(y1, label.y + label.height)
 			}
 		}
-		// And their neighbours: the next frame may already show the next copy
+		const x = Math.max(Math.floor(x0), 0)
+		const y = Math.max(Math.floor(y0), 0)
+		const width = Math.min(Math.ceil(x1), w) - x
+		const height = Math.min(Math.ceil(y1), h) - y
+		return width > 0 && height > 0 ? { x, y, width, height } : null
+	}
+
+	/**
+	 * The copies the video should be showing, by time, with their neighbours: the next frame
+	 * may already show the next copy
+	 *
+	 * @param versions - The copies
+	 * @param time - The time of the video
+	 */
+	private reckonShown(versions: SentVersion[], time: VideoTime) {
+		const expected = Math.min(time.clock, time.now) - time.delay
+		const found = new Set<number>()
+		versions.forEach((version, index) => {
+			if (Math.abs(version.at - expected) <= FALLBACK_WINDOW) {
+				found.add(index)
+			}
+		})
+		// The one the video showed while the pointer stood still
+		const before = versions.findLastIndex((version) => version.at <= expected)
+		found.add(Math.max(before, 0))
 		const withNeighbours = new Set<number>()
 		for (const index of found) {
 			for (const i of [index - 1, index, index + 1]) {
@@ -412,16 +378,11 @@ export class ShapeCovers {
 			return
 		}
 		this.covers.delete(key)
-		this.spare = { background: cover.background, mask: cover.mask, scratch: cover.scratch }
-		if (cover.tapped) {
-			this.tap.uncover(key)
-		}
+		this.spare = cover
 	}
 
 	clear() {
-		for (const key of [...this.covers.keys()]) {
-			this.drop(key)
-		}
+		this.covers.clear()
 		this.spare = null
 	}
 }

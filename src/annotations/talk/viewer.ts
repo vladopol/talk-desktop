@@ -9,8 +9,8 @@
  * shows its own strokes over the video until the video shows them too.
  */
 
-import type { AnMessage, AnStroke, AnTool } from '../protocol.ts'
-import type { Channel } from './channel.ts'
+import type { AnMessage, AnPayload, AnStroke, AnTool } from '../protocol.ts'
+import type { AnChannel } from './channel.ts'
 
 import { reactive, shallowRef, triggerRef } from 'vue'
 import { COORD_MAX, LIMITS, PATH_TOOLS } from '../protocol.ts'
@@ -18,6 +18,17 @@ import { Scene, strokeKey } from '../scene.ts'
 
 /** What the presenter's client announced */
 export type AnPeer = { host: boolean }
+
+/** A stroke as one of the own changes sent left it on the presenter's screen */
+export type SentVersion = {
+	/** The change, see AnFrames */
+	n: number
+	stroke: AnStroke
+	/** Whether the stroke is finished with it */
+	done: boolean
+	/** performance.now() it was sent */
+	at: number
+}
 
 /** Something undoable: own strokes added, or strokes of anyone erased */
 type Action
@@ -66,9 +77,18 @@ export class Viewer {
 	private undoStack: Action[] = []
 	private redoStack: Action[] = []
 	private readonly stopListening: () => void
+	/** The number of the last own change sent, see AnFrames */
+	private lastN = 0
+	/**
+	 * The strokes as the own changes sent left them, oldest first, per stroke key: which of them
+	 * the video shows is told by the frames, see videoSync.ts. A moved or restyled stroke starts
+	 * with how it was before.
+	 */
+	readonly sent = new Map<string, SentVersion[]>()
+	private readonly frameListeners = new Set<(f: number[]) => void>()
 
 	constructor(
-		private readonly channel: Channel,
+		private readonly channel: AnChannel,
 		private readonly peers: Map<string, AnPeer>,
 	) {
 		this.stopListening = channel.listen((from, message) => this.handle(from, message))
@@ -77,6 +97,65 @@ export class Viewer {
 	destroy() {
 		this.setDrawing(false)
 		this.stopListening()
+		this.frameListeners.clear()
+	}
+
+	/**
+	 * @param listener - Called with what the presenter tells about the frames, see AnFrames
+	 * @return Unsubscribe
+	 */
+	onFrames(listener: (f: number[]) => void) {
+		this.frameListeners.add(listener)
+		return () => this.frameListeners.delete(listener)
+	}
+
+	/**
+	 * Send an own change to the presenter, numbered
+	 *
+	 * @param payload - The change
+	 * @return Its number, or null when it could not be sent
+	 */
+	private sendChange(payload: AnPayload): number | null {
+		if (!this.subscribedTo) {
+			return null
+		}
+		const n = this.lastN + 1
+		if (!this.channel.send(this.subscribedTo, { ...payload, n } as AnPayload)) {
+			return null
+		}
+		this.lastN = n
+		return n
+	}
+
+	/**
+	 * Remember how a change sent leaves a stroke
+	 *
+	 * @param n - The change, or null when it was not sent
+	 * @param key - Author and id of the stroke
+	 * @param done - Whether the stroke is finished
+	 * @param stroke - How the change leaves it, when not as the own copy has it now
+	 */
+	private recordSent(n: number | null, key: [string, number], done = true, stroke = this.scene.value.get(key[0], key[1])?.stroke) {
+		if (n === null || !stroke) {
+			return
+		}
+		const id = strokeKey(key[0], key[1])
+		const list = this.sent.get(id) ?? []
+		list.push({ n, stroke, done, at: performance.now() })
+		this.sent.set(id, list)
+	}
+
+	/**
+	 * Remember how a stroke is before an own change moves or restyles it
+	 *
+	 * @param key - Author and id
+	 */
+	private recordBefore(key: [string, number]) {
+		const id = strokeKey(key[0], key[1])
+		const entry = this.scene.value.get(key[0], key[1])
+		if (entry && !this.sent.get(id)?.length) {
+			this.sent.set(id, [{ n: this.lastN, stroke: entry.stroke, done: true, at: performance.now() }])
+		}
 	}
 
 	/** Own session id: the author of own strokes */
@@ -128,6 +207,8 @@ export class Viewer {
 		this.subscribedTo = presenter
 		this.undoStack = []
 		this.redoStack = []
+		this.sent.clear()
+		this.movedAt.clear()
 		this.scene.value = new Scene()
 		if (presenter) {
 			this.channel.send(presenter, { op: 'sub', on: true })
@@ -199,6 +280,11 @@ export class Viewer {
 			case 'opt':
 				this.view.numbers = message.numbers
 				return
+			case 'fr':
+				for (const listener of this.frameListeners) {
+					listener(message.f)
+				}
+				return
 			case 'scene':
 				if (message.first) {
 					scene.clear()
@@ -234,7 +320,7 @@ export class Viewer {
 			return
 		}
 		this.scene.value.put(this.me, stroke, true)
-		this.channel.send(this.subscribedTo, { op: 'add', s: stroke, done: true })
+		this.recordSent(this.sendChange({ op: 'add', s: stroke, done: true }), [this.me, stroke.id])
 		triggerRef(this.scene)
 	}
 
@@ -247,8 +333,10 @@ export class Viewer {
 		}
 		for (const [author, id] of keys) {
 			this.scene.value.delete(author, id)
+			this.sent.delete(strokeKey(author, id))
+			this.movedAt.delete(strokeKey(author, id))
 		}
-		this.channel.send(this.subscribedTo, { op: 'del', ids: keys })
+		this.sendChange({ op: 'del', ids: keys })
 		triggerRef(this.scene)
 	}
 
@@ -357,19 +445,24 @@ export class Viewer {
 			return
 		}
 		const stroke = drawing.stroke
+		const key: [string, number] = [this.me, stroke.id]
 		// The first part and every change of a shape send the whole stroke; a path sends what is new
 		if (!drawing.sent || !PATH_TOOLS.has(stroke.k)) {
-			drawing.sent = this.channel.send(to, { op: 'add', s: stroke, ...(done ? { done: true } : {}) })
+			const n = this.sendChange({ op: 'add', s: stroke, ...(done ? { done: true } : {}) })
+			drawing.sent = n !== null
 			drawing.pending = []
+			this.recordSent(n, key, done, stroke)
 			return
 		}
+		let n: number | null = null
 		while (drawing.pending.length > LIMITS.MAX_POINTS_PER_MESSAGE * 2) {
-			this.channel.send(to, { op: 'pts', id: stroke.id, p: drawing.pending.splice(0, LIMITS.MAX_POINTS_PER_MESSAGE * 2) })
+			n = this.sendChange({ op: 'pts', id: stroke.id, p: drawing.pending.splice(0, LIMITS.MAX_POINTS_PER_MESSAGE * 2) })
 		}
 		if (drawing.pending.length || done) {
-			this.channel.send(to, { op: 'pts', id: stroke.id, p: drawing.pending, ...(done ? { done: true } : {}) })
+			n = this.sendChange({ op: 'pts', id: stroke.id, p: drawing.pending, ...(done ? { done: true } : {}) })
 			drawing.pending = []
 		}
+		this.recordSent(n, key, done, stroke)
 	}
 
 	/**
@@ -420,9 +513,10 @@ export class Viewer {
 	 * @return How far it moved
 	 */
 	private sendMove(key: [string, number], dx: number, dy: number) {
+		this.recordBefore(key)
 		const moved = this.scene.value.translate(key[0], key[1], dx, dy) ?? { dx: 0, dy: 0 }
 		if ((moved.dx || moved.dy) && this.subscribedTo) {
-			this.channel.send(this.subscribedTo, { op: 'move', key, ...moved })
+			this.recordSent(this.sendChange({ op: 'move', key, ...moved }), key)
 			this.movedAt.set(strokeKey(key[0], key[1]), performance.now())
 			triggerRef(this.scene)
 		}
@@ -438,6 +532,7 @@ export class Viewer {
 	 */
 	beginMove(key: [string, number]) {
 		this.endMove()
+		this.recordBefore(key)
 		this.moving = { key, dx: 0, dy: 0, totalX: 0, totalY: 0, timer: null }
 	}
 
@@ -488,7 +583,8 @@ export class Viewer {
 		const { dx, dy } = this.pendingMove
 		this.pendingMove = { dx: 0, dy: 0 }
 		if ((dx || dy) && this.subscribedTo) {
-			this.channel.send(this.subscribedTo, { op: 'move', key, dx, dy })
+			// Everything moved here is sent: the own copy is where the presenter's will be
+			this.recordSent(this.sendChange({ op: 'move', key, dx, dy }), key)
 		}
 	}
 
@@ -520,9 +616,10 @@ export class Viewer {
 	 * @return How it was before, or null
 	 */
 	private sendStyle(key: [string, number], style: { c?: string, w?: number }) {
+		this.recordBefore(key)
 		const before = this.scene.value.restyle(key[0], key[1], style)
 		if (before && this.subscribedTo) {
-			this.channel.send(this.subscribedTo, { op: 'style', key, ...style })
+			this.recordSent(this.sendChange({ op: 'style', key, ...style }), key)
 			// The video shows the old look for a moment: the new one goes over it here
 			this.movedAt.set(strokeKey(key[0], key[1]), performance.now())
 			triggerRef(this.scene)
@@ -551,7 +648,7 @@ export class Viewer {
 	 * @param on - Show them
 	 */
 	setNumbers(on: boolean) {
-		if (this.subscribedTo && this.channel.send(this.subscribedTo, { op: 'opt', numbers: on })) {
+		if (this.sendChange({ op: 'opt', numbers: on }) !== null) {
 			this.view.numbers = on
 		}
 	}

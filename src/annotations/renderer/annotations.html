@@ -8,8 +8,10 @@
 <head>
 	<meta charset="UTF-8" />
 	<style>
-		html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
-		canvas { display: block; width: 100%; height: 100%; }
+		html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent !important; }
+		canvas#strokes { position: absolute; inset: 0; }
+		.own-drawing { position: absolute; inset: 0; }
+		canvas#strokes { display: block; width: 100%; height: 100%; }
 	</style>
 </head>
 <body>

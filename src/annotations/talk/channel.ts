@@ -10,6 +10,9 @@ import { AN_TYPE, AN_VERSION, LIMITS, parseAnMessage } from '../protocol.ts'
 
 type Listener = (from: string, message: AnMessage) => void
 
+/** What a drawer needs of a channel: the call's signaling, or IPC over the presenter's own screen */
+export type AnChannel = Pick<Channel, 'sessionId' | 'connected' | 'listen' | 'send'>
+
 /**
  * The call's signaling as a channel of an messages
  */

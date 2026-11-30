@@ -68,3 +68,29 @@ window.TALK_DESKTOP.annotations.on('change', (change: SceneChange) => {
 })
 
 window.addEventListener('resize', requestPaint)
+
+/*
+ * The presenter draws in the window: the drawing layer paints the strokes then, with the
+ * presenter's own ones at once. Loaded only when needed: most of the time the window only paints.
+ */
+let stopDrawing: (() => void) | null = null
+/** Counts the starts and stops: a stop while a start loads cancels it */
+let drawToken = 0
+
+window.TALK_DESKTOP.annotations.on('draw', async (on: boolean, sessionId: string | null) => {
+	const token = ++drawToken
+	stopDrawing?.()
+	stopDrawing = null
+	canvas.style.visibility = ''
+	if (!on || !sessionId) {
+		return
+	}
+	const { startOwnDrawing } = await import('./ownDrawing.ts')
+	const stop = await startOwnDrawing(sessionId, scene.names)
+	if (token !== drawToken) {
+		stop()
+		return
+	}
+	stopDrawing = stop
+	canvas.style.visibility = 'hidden'
+})

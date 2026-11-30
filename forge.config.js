@@ -480,9 +480,10 @@ module.exports = {
 					// IPC is required for x11 performance
 					'--share=ipc',
 
-					// Wayland rendering with x11 only as a fallback
+					// Wayland and X11 both: in a Wayland session the app runs under XWayland, so that the
+					// window with the strokes can be over the shared screen (see ANNOTATIONS.md)
 					'--socket=wayland',
-					'--socket=fallback-x11',
+					'--socket=x11',
 
 					// Audio input/output
 					'--socket=pulseaudio',

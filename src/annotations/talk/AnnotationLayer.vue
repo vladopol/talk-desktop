@@ -13,20 +13,29 @@ import { t } from '@nextcloud/l10n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AnnotationToolbar from './AnnotationToolbar.vue'
 import { LIMITS, PATH_TOOLS, TOOLS } from '../protocol.ts'
-import { paintStroke, strokeBounds, strokeKey } from '../scene.ts'
-import { echoPart, FOLLOWED_TOOLS, isNewerThanVideo, ShapeCovers, VideoDelay } from './echo.ts'
+import { paintScene, paintStroke, strokeBounds, strokeKey } from '../scene.ts'
+import { ECHO_LIMIT, echoPart, FALLBACK_DELAY, isNewerThanVideo, sameStroke, ShapeCovers, shownIndex } from './echo.ts'
 import { COLORS, DEFAULT_COLORS, hasColor, LASER_COLOR, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES } from './tools.ts'
-import { VideoTap } from './videoTap.ts'
+import { VideoSync } from './videoSync.ts'
 
 /*
  * Over the big screen share of another participant: the surface to draw on, the drawer's own
  * strokes until the video shows them, and the toolbar.
+ *
+ * Without a video it is the presenter drawing in the window over the own screen: there it
+ * paints all the strokes, and lets the mouse through to the screen where nothing is to be done.
  */
 
 const props = defineProps<{
 	viewer: Viewer
 	presenter: string
-	video: HTMLVideoElement
+	/** The screen share, or null over the presenter's own screen */
+	video: HTMLVideoElement | null
+	/**
+	 * The presenter draws: all the strokes are painted here, at once, none are left to the video.
+	 * Over the own screen (no video) or over a preview of the own share without the strokes.
+	 */
+	paintAll?: boolean
 	/** Pause Talk's own zoom and hide its bottom bar */
 	setControlled: (controlled: boolean) => void
 	/** The mount point in the call's top bar, when the call shows one */
@@ -35,12 +44,32 @@ const props = defineProps<{
 	nameOf: (sessionId: string) => string
 }>()
 
+const emit = defineEmits<{
+	/** Over the own screen: whether the mouse is wanted here, or goes through to the screen */
+	pointer: [wanted: boolean]
+	/**
+	 * Over the own screen: where the toolbar, its menus and the text field are, in the window.
+	 * Where the window gets no mouse moves while it lets the mouse through (Linux), the main
+	 * process looks where the pointer is itself.
+	 */
+	controls: [rects: { x: number, y: number, width: number, height: number }[]]
+}>()
+
+/** Whether everything is painted here, see paintAll */
+const paintsAll = !!props.paintAll || !props.video
+
 /** In the call's top bar the toolbar covers nothing of the screen; without one it floats over it */
 const topBar = computed(() => props.toolbarSlot.value)
 
 const STORAGE_KEY = 'talk-desktop:annotations'
 
-/** The settings of the toolbar, kept between calls: a colour and a thickness per tool */
+/**
+ * Where the toolbar is over the presenter's own screen is kept apart: there it starts at the top
+ * of the screen, wherever it was put over someone else's share
+ */
+const POSITION_KEY = props.video ? 'position' : 'ownScreenPosition'
+
+/** The settings of the toolbar, kept between calls: a colour and a thickness per tool, and its place */
 function loadSettings() {
 	const colors: Partial<Record<ToolbarTool, string>> = { ...DEFAULT_COLORS }
 	const sizes: Partial<Record<ToolbarTool, number>> = {}
@@ -58,8 +87,9 @@ function loadSettings() {
 				sizes[name] = saved.sizes[name]
 			}
 		}
-		if (typeof saved.position?.x === 'number' && typeof saved.position?.y === 'number') {
-			position = saved.position
+		const place = saved[POSITION_KEY]
+		if (typeof place?.x === 'number' && typeof place?.y === 'number') {
+			position = place
 		}
 	} catch {
 		// Only a convenience
@@ -76,7 +106,9 @@ const position = ref(settings.position)
 
 watch([colors, sizes, position], () => {
 	try {
-		localStorage.setItem(STORAGE_KEY, JSON.stringify({ colors: colors.value, sizes: sizes.value, position: position.value }))
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- kept as it is, with the other place
+		const saved: any = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') ?? {}
+		localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...saved, colors: colors.value, sizes: sizes.value, [POSITION_KEY]: position.value }))
 	} catch {
 		// Only a convenience
 	}
@@ -100,12 +132,12 @@ const canClear = computed(() => {
 })
 
 /**
- * The pixels of the video, read in a worker; how long the video takes, and the covers of shapes
- * being dragged: see videoTap.ts and echo.ts
+ * Which own changes the video shows, and the covers of shapes being dragged: see videoSync.ts
+ * and echo.ts
  */
-let videoTap: VideoTap | null = null
-let videoDelay: VideoDelay | null = null
+let videoSync: VideoSync | null = null
 let shapeCovers: ShapeCovers | null = null
+let stopFrames: (() => void) | null = null
 
 const root = ref<HTMLElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -117,9 +149,8 @@ watch(drawing, (value) => {
 		tool.value = tool.value === 'cursor' ? 'pen' : tool.value
 		nextTick(placeToolbar)
 	} else {
-		// Nothing to measure or cover: the worker stops reading the video
 		shapeCovers?.clear()
-		videoTap?.stop()
+		videoSync?.stop()
 	}
 }, { immediate: true })
 watch(topBar, () => nextTick(placeToolbar))
@@ -129,6 +160,11 @@ watch(topBar, () => nextTick(placeToolbar))
  * before drawing started
  */
 function frameRect() {
+	if (!props.video) {
+		// Over the own screen: the window is where the shared screen or window is
+		const rect = root.value?.getBoundingClientRect()
+		return rect && rect.width && rect.height ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : null
+	}
 	const { videoWidth, videoHeight } = props.video
 	if (!videoWidth || !videoHeight) {
 		return null
@@ -251,7 +287,7 @@ function onPointerDown(event: PointerEvent) {
 			lastMovePoint = { x: point.x, y: point.y }
 			props.viewer.beginMove(key)
 			// The stroke lags behind in the video where it is dragged from: see ShapeCovers
-			shapeCovers?.start(strokeKey(key[0], key[1]))
+			shapeCovers?.start(strokeKey(key[0], key[1]), props.viewer.scene.value.get(key[0], key[1])?.stroke)
 			break
 		}
 		case 'text': {
@@ -425,51 +461,23 @@ function paintEcho() {
 		return
 	}
 	const now = performance.now()
-	const me = props.viewer.sessionId
-	let pending = false
+	let pending: boolean
 	ctx.save()
 	ctx.scale(ratio, ratio)
 	ctx.translate(frame.left - rootRect.left, frame.top - rootRect.top)
 	ctx.beginPath()
 	ctx.rect(0, 0, frame.width, frame.height)
 	ctx.clip()
-	const time = { now, clock: videoTap?.clock ?? now, delay: videoDelay?.delay ?? 0 }
-	const dragged = isPainting.value && tool.value === 'move' && selected.value ? strokeKey(...selected.value) : null
-	const followed = new Set<string>()
-	for (const entry of props.viewer.scene.value.entries.values()) {
-		const key = strokeKey(entry.author, entry.stroke.id)
-		// A moved stroke, of anyone: where it is now, over the lagging copy in the video
-		const movedAt = props.viewer.movedAt.get(key)
-		if (key === dragged || (movedAt !== undefined && isNewerThanVideo(movedAt, time))) {
-			shapeCovers?.paint(ctx, entry, frame.width, frame.height, time)
-			paintStroke(ctx, entry, frame.width, frame.height, now)
-			pending = true
-			continue
-		}
-		if (movedAt !== undefined) {
-			props.viewer.movedAt.delete(key)
-		}
-		if (entry.author !== me) {
-			continue
-		}
-		// A pen or laser line: how far the video shows it is found in its frames
-		const shown = FOLLOWED_TOOLS.has(entry.stroke.k) ? videoTap?.follow(key, entry.stroke.c, entry.stroke.p) : undefined
-		if (shown !== undefined) {
-			followed.add(key)
-		}
-		const part = echoPart(entry, time, shown)
-		if (part) {
-			shapeCovers?.paint(ctx, entry, frame.width, frame.height, time)
-			paintStroke(ctx, part, frame.width, frame.height, now)
-			pending = true
-		} else {
-			shapeCovers?.drop(key)
-			if (entry.done && shown !== undefined) {
-				videoTap?.complete(key)
-			}
-		}
+	if (paintsAll) {
+		// The presenter's own drawing: everything is painted here
+		const scene = props.viewer.scene.value
+		scene.expire(now)
+		scene.numbers = props.viewer.view.numbers
+		paintScene(ctx, scene, frame.width, frame.height, now)
+		pending = scene.isAnimated(now)
+	} else {
+		pending = paintOwn(ctx, frame, now)
 	}
-	videoTap?.retain(followed)
 	// A frame around the stroke picked with the move tool: here only, never in the video
 	const picked = selected.value && props.viewer.scene.value.get(...selected.value)
 	if (picked) {
@@ -492,22 +500,143 @@ function paintEcho() {
 }
 
 /**
+ * The own changes the video does not show yet, over it
+ *
+ * @param ctx - Translated to the frame
+ * @param frame - The frame on the screen
+ * @param frame.width - In pixels
+ * @param frame.height - In pixels
+ * @param now - performance.now()
+ * @return Whether anything is still to come in the video
+ */
+function paintOwn(ctx: CanvasRenderingContext2D, frame: { width: number, height: number }, now: number) {
+	const me = props.viewer.sessionId
+	const { width, height } = frame
+	// The changes the frame shown now carries, when the frames are matched; otherwise reckoned by time
+	const shownN = videoSync?.shownN ?? null
+	const time = { now, clock: videoSync?.clock ?? now, delay: FALLBACK_DELAY }
+	const dragged = isPainting.value && tool.value === 'move' && selected.value ? strokeKey(...selected.value) : null
+	let pending = false
+	for (const entry of props.viewer.scene.value.entries.values()) {
+		const key = strokeKey(entry.author, entry.stroke.id)
+		const versions = props.viewer.sent.get(key) ?? []
+		let shown: number | null = null
+		if (shownN !== null && versions.length) {
+			shown = shownIndex(versions, shownN)
+			// The copies before the one shown are in no frame to come
+			if (shown > 0) {
+				versions.splice(0, shown)
+				shown = 0
+			}
+		}
+		const last = versions[versions.length - 1]
+
+		// A moved or restyled stroke, of anyone: where it is now, over the lagging copy in the video
+		const movedAt = props.viewer.movedAt.get(key)
+		if (key === dragged || movedAt !== undefined) {
+			const showsAll = key !== dragged && (shownN !== null
+				? !last || (shown === versions.length - 1 && sameStroke(last.stroke, entry.stroke))
+				: !isNewerThanVideo(movedAt!, time))
+			if (!showsAll && (key === dragged || now - movedAt! < ECHO_LIMIT)) {
+				shapeCovers?.paint(ctx, entry, width, height, versions, shown, time)
+				paintStroke(ctx, entry, width, height, now)
+				pending = true
+				continue
+			}
+			props.viewer.movedAt.delete(key)
+			shapeCovers?.drop(key)
+			if (entry.author !== me) {
+				props.viewer.sent.delete(key)
+			}
+		}
+		if (entry.author !== me) {
+			continue
+		}
+
+		let part: ReturnType<typeof echoPart>
+		if (shownN === null) {
+			part = echoPart(entry, time)
+		} else if (!last) {
+			// Not sent yet, or shown long since
+			part = entry.done ? null : entry
+		} else {
+			const version = shown !== null && shown >= 0 ? versions[shown]! : null
+			if (PATH_TOOLS.has(entry.stroke.k)) {
+				const all = !!version?.done && version.stroke.p.length >= entry.stroke.p.length
+				part = all ? null : echoPart(entry, time, version ? version.stroke.p.length / 2 : 0)
+			} else {
+				part = version?.done && sameStroke(version.stroke, entry.stroke) ? null : entry
+			}
+			// Whatever the video shows or not
+			if (entry.done && now - last.at >= ECHO_LIMIT) {
+				part = null
+			}
+		}
+		if (part) {
+			if (!PATH_TOOLS.has(entry.stroke.k)) {
+				shapeCovers?.paint(ctx, entry, width, height, versions, shown, time)
+			}
+			paintStroke(ctx, part, width, height, now)
+			pending = true
+		} else {
+			shapeCovers?.drop(key)
+			if (shownN !== null) {
+				props.viewer.sent.delete(key)
+			}
+		}
+	}
+	return pending
+}
+
+/**
  * Paint on the next animation frame
  */
 function requestPaint() {
 	frameRequest ??= requestAnimationFrame(paintEcho)
 }
 
-watch(props.viewer.scene, (scene) => {
-	// The stroke being drawn tells how long the video takes
-	for (const entry of scene.entries.values()) {
-		if (!entry.done && entry.author === props.viewer.sessionId) {
-			videoDelay?.offer(entry)
-		}
-	}
-	requestPaint()
-})
+watch(props.viewer.scene, requestPaint)
 watch(drawing, requestPaint)
+watch(() => props.viewer.view.numbers, requestPaint)
+
+/*
+ * Over the own screen the window lets the mouse through, but for the toolbar and while a tool
+ * that draws is picked. The window gets the mouse moves even so, to find out.
+ */
+/** The toolbar, its menus and the text field: the mouse is wanted over them */
+const CONTROLS = '.annotation-layer__toolbar, .annotation-toolbar__options, .annotation-layer__text'
+const overControls = ref(false)
+const draggingToolbar = ref(false)
+const pointerWanted = computed(() => drawing.value && (tool.value !== 'cursor' || overControls.value || !!textInput.value || isPainting.value || draggingToolbar.value))
+watch(pointerWanted, (wanted) => emit('pointer', wanted), { immediate: true })
+
+/**
+ * @param event - Any mouse move in the window
+ */
+function onWindowPointerMove(event: PointerEvent) {
+	const target = event.target as Element | null
+	overControls.value = !!target?.closest?.(CONTROLS)
+}
+
+let lastControls = ''
+
+/**
+ * Tell where the controls are, when that changed
+ */
+function reportControls() {
+	const rects = drawing.value
+		? [...document.querySelectorAll(CONTROLS)].map((element) => {
+				const rect = element.getBoundingClientRect()
+				return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) }
+			}).filter((rect) => rect.width && rect.height)
+		: []
+	const key = JSON.stringify(rects)
+	if (key !== lastControls) {
+		lastControls = key
+		emit('controls', rects)
+	}
+}
+let controlsTimer: number | null = null
 
 /*
  * The toolbar floats over the screen. It can be moved by its handle; its place is kept as a
@@ -527,9 +656,11 @@ function placeToolbar() {
 		y: Math.max(root.value.clientHeight - toolbar.value.offsetHeight, 0),
 	}
 	const place = position.value ?? { x: 0.5, y: 0 }
+	// Over the own screen it starts below the menu bar or the taskbar at the top, if there is one
+	const top = props.video ? 0 : Math.max(((window.screen as Screen & { availTop?: number }).availTop ?? 0) - window.screenY, 0)
 	toolbarStyle.value = {
 		left: `${Math.round(place.x * free.x)}px`,
-		top: `${Math.round(place.y * free.y + (position.value ? 0 : 8))}px`,
+		top: `${Math.round(place.y * free.y + (position.value ? 0 : top + 8))}px`,
 	}
 }
 
@@ -546,6 +677,7 @@ function onDragStart(event: PointerEvent) {
 	const handle = event.currentTarget as HTMLElement
 	handle.setPointerCapture(event.pointerId)
 	const start = { x: event.clientX - toolbar.value.offsetLeft, y: event.clientY - toolbar.value.offsetTop }
+	draggingToolbar.value = true
 	const onMove = (move: PointerEvent) => {
 		const free = {
 			x: Math.max(root.value!.clientWidth - toolbar.value!.offsetWidth, 1),
@@ -558,6 +690,7 @@ function onDragStart(event: PointerEvent) {
 		placeToolbar()
 	}
 	const onUp = () => {
+		draggingToolbar.value = false
 		handle.removeEventListener('pointermove', onMove)
 		handle.removeEventListener('pointerup', onUp)
 		handle.removeEventListener('lostpointercapture', onUp)
@@ -573,11 +706,19 @@ const resizeObserver = new ResizeObserver(() => {
 })
 
 onMounted(() => {
-	videoTap = new VideoTap(props.video)
-	videoDelay = new VideoDelay(videoTap)
-	shapeCovers = new ShapeCovers(props.video, videoTap, props.nameOf)
+	if (props.video) {
+		resizeObserver.observe(props.video)
+	}
+	if (props.video && !paintsAll) {
+		videoSync = new VideoSync(props.video)
+		shapeCovers = new ShapeCovers(props.video, props.nameOf)
+		stopFrames = props.viewer.onFrames((f) => videoSync?.announce(f))
+	} else if (!props.video) {
+		window.addEventListener('pointermove', onWindowPointerMove, true)
+		// The toolbar moves, menus open and close: a look now and then is enough
+		controlsTimer = window.setInterval(reportControls, 200)
+	}
 	props.viewer.setPresenter(props.presenter)
-	resizeObserver.observe(props.video)
 	if (root.value) {
 		resizeObserver.observe(root.value)
 	}
@@ -585,12 +726,16 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-	videoDelay = null
+	stopFrames?.()
 	shapeCovers?.clear()
 	shapeCovers = null
-	videoTap?.stop()
-	videoTap = null
+	videoSync?.stop()
+	videoSync = null
 	resizeObserver.disconnect()
+	window.removeEventListener('pointermove', onWindowPointerMove, true)
+	if (controlsTimer !== null) {
+		window.clearInterval(controlsTimer)
+	}
 	window.removeEventListener('keydown', onKeyDown)
 	if (frameRequest !== null) {
 		cancelAnimationFrame(frameRequest)

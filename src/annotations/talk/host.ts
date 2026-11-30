@@ -6,7 +6,11 @@
 /*
  * The presenter's side: keeps the strokes over the shared screen, takes them from the
  * participants who draw, and passes every change on to the others who draw. The strokes reach
- * everyone else through the video, see capture.ts.
+ * everyone else through the video, see capture.ts. Each drawer is told which of their changes
+ * each frame of the video carries (fr), see videoSync.ts.
+ *
+ * The presenter draws in the window over the own screen: it is a drawer too, under the own
+ * session id, reached over IPC instead of the signaling.
  */
 
 import type { SpreedCollection } from '../../remote-control/talk/channel.ts'
@@ -15,6 +19,7 @@ import type { SceneChange } from '../scene.ts'
 import type { AnnotationCapture } from './capture.ts'
 import type { Channel } from './channel.ts'
 
+import { getCurrentUser } from '@nextcloud/auth'
 import { LIMITS } from '../protocol.ts'
 
 /**
@@ -24,19 +29,75 @@ export class Host {
 	/** Participants with the drawing mode on: they get every change */
 	private readonly subscribers = new Set<string>()
 	private readonly unsubscribe: (() => void)[] = []
+	/** The last change n of each drawer applied: the frames sent from now on carry it */
+	private readonly applied = new Map<string, number>()
+	/** Frames not told yet, per drawer, see AnFrames */
+	private readonly frames = new Map<string, number[]>()
+	private framesTimer: number | null = null
 
 	constructor(
 		private readonly channel: Channel,
 		private readonly collection: SpreedCollection,
 		private readonly capture: AnnotationCapture,
+		/** To the presenter drawing in the window over the own screen */
+		private readonly toLocal: (payload: AnPayload) => void = () => {},
 	) {
 		this.unsubscribe.push(channel.listen((from, message) => this.handle(from, message)))
 		this.unsubscribe.push(capture.onSharingChange((sharing) => {
 			if (!sharing) {
 				this.broadcast({ op: 'clear' })
 				this.subscribers.clear()
+				this.applied.clear()
+				this.frames.clear()
+				this.updatePainting()
 			}
 		}))
+		this.unsubscribe.push(capture.onFrame((timestamp, painted) => this.frameSent(timestamp, painted)))
+	}
+
+	/** Own session id: the presenter's strokes are theirs */
+	private get me() {
+		return this.channel.sessionId
+	}
+
+	/**
+	 * @param to - A drawer
+	 * @param payload - The message
+	 */
+	private sendTo(to: string, payload: AnPayload) {
+		if (to === this.me) {
+			this.toLocal(payload)
+		} else {
+			this.channel.send(to, payload)
+		}
+	}
+
+	/**
+	 * A frame went to the encoder: remember for each drawer which of their changes it carries
+	 *
+	 * @param timestamp - Of the frame, µs
+	 * @param painted - Whether the strokes are painted into it
+	 */
+	private frameSent(timestamp: number, painted: boolean) {
+		for (const sessionId of this.subscribers) {
+			// The presenter sees the strokes on the screen itself, not in the video
+			if (sessionId === this.me) {
+				continue
+			}
+			const list = this.frames.get(sessionId) ?? []
+			list.push(timestamp, this.applied.get(sessionId) ?? 0, painted ? 1 : 0)
+			list.splice(0, list.length - LIMITS.MAX_FRAMES_PER_MESSAGE * 3)
+			this.frames.set(sessionId, list)
+		}
+		this.framesTimer ??= window.setTimeout(() => {
+			this.framesTimer = null
+			for (const [sessionId, f] of this.frames) {
+				if (this.subscribers.has(sessionId)) {
+					this.channel.send(sessionId, { op: 'fr', f })
+				}
+			}
+			this.frames.clear()
+		}, LIMITS.FRAMES_INTERVAL)
 	}
 
 	/**
@@ -45,6 +106,9 @@ export class Host {
 	 * @param sessionId - Signaling session id
 	 */
 	private nameOf(sessionId: string) {
+		if (sessionId === this.me) {
+			return getCurrentUser()?.displayName ?? ''
+		}
 		const attributes = this.collection.get(sessionId)?.attributes
 		return attributes?.name || attributes?.actorId || ''
 	}
@@ -62,6 +126,9 @@ export class Host {
 		for (const unsubscribe of this.unsubscribe) {
 			unsubscribe()
 		}
+		if (this.framesTimer !== null) {
+			window.clearTimeout(this.framesTimer)
+		}
 		this.subscribers.clear()
 	}
 
@@ -73,7 +140,25 @@ export class Host {
 	 * @param sessionId - A participant left the call
 	 */
 	participantLeft(sessionId: string) {
+		this.unsubscribed(sessionId)
+	}
+
+	/**
+	 * @param sessionId - Stopped drawing or left
+	 */
+	private unsubscribed(sessionId: string) {
 		this.subscribers.delete(sessionId)
+		this.applied.delete(sessionId)
+		this.frames.delete(sessionId)
+		this.updatePainting()
+	}
+
+	/**
+	 * Every frame goes through the canvas while someone draws over the video: see
+	 * Compositor.alwaysPainted
+	 */
+	private updatePainting() {
+		this.capture.setAlwaysPainted([...this.subscribers].some((sessionId) => sessionId !== this.me))
 	}
 
 	/**
@@ -83,7 +168,7 @@ export class Host {
 	private broadcast(payload: AnPayload, except?: string) {
 		for (const sessionId of this.subscribers) {
 			if (sessionId !== except) {
-				this.channel.send(sessionId, payload)
+				this.sendTo(sessionId, payload)
 			}
 		}
 	}
@@ -177,16 +262,35 @@ export class Host {
 	private handle(from: string, message: AnMessage) {
 		// The signaling server delivers from any session on the server: only participants of
 		// this call, while a screen is shared
-		if (!this.capture.sharing || !this.collection.get(from)) {
-			return
+		if (this.capture.sharing && this.collection.get(from) && from !== this.me) {
+			this.take(from, message)
 		}
+	}
+
+	/**
+	 * A message from the presenter drawing in the window over the own screen
+	 *
+	 * @param message - A valid message
+	 */
+	local(message: AnMessage) {
+		if (this.capture.sharing) {
+			this.take(this.me, message)
+		}
+	}
+
+	/**
+	 * @param from - A participant of the call, or the presenter
+	 * @param message - A valid message
+	 */
+	private take(from: string, message: AnMessage) {
 		switch (message.op) {
 			case 'sub':
 				if (message.on) {
 					this.subscribers.add(from)
+					this.updatePainting()
 					this.sendScene(from)
 				} else {
-					this.subscribers.delete(from)
+					this.unsubscribed(from)
 				}
 				return
 			case 'add':
@@ -198,6 +302,10 @@ export class Host {
 				// Only from those who draw: a stray message must not paint anything
 				if (this.subscribers.has(from) && !('a' in message && message.a !== undefined)) {
 					this.apply(from, message)
+					// Taken, whether it changed anything or not: the next frame carries it
+					if (message.n) {
+						this.applied.set(from, Math.max(this.applied.get(from) ?? 0, message.n))
+					}
 				}
 		}
 	}
@@ -212,7 +320,7 @@ export class Host {
 		let bytes = 0
 		let first = true
 		const flush = () => {
-			this.channel.send(to, { op: 'scene', list, first })
+			this.sendTo(to, { op: 'scene', list, first })
 			list = []
 			bytes = 0
 			first = false
@@ -230,6 +338,6 @@ export class Host {
 			bytes += size
 		}
 		flush()
-		this.channel.send(to, { op: 'opt', numbers: this.scene.numbers })
+		this.sendTo(to, { op: 'opt', numbers: this.scene.numbers })
 	}
 }

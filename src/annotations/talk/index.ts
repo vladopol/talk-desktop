@@ -10,14 +10,17 @@
 
 import type { AttachOptions, SpreedParticipant } from '../../remote-control/talk/channel.ts'
 import type { MountScreenOptions } from '../../remote-control/talk/index.ts'
+import type { AnPayload } from '../protocol.ts'
 import type { AnPeer } from './viewer.ts'
 
 import { getCurrentUser } from '@nextcloud/auth'
 import { createApp, reactive, shallowRef } from 'vue'
+import { AN_TYPE, AN_VERSION, parseAnMessage } from '../protocol.ts'
 import { Scene } from '../scene.ts'
 import { AnnotationCapture } from './capture.ts'
 import { Channel } from './channel.ts'
 import { Host } from './host.ts'
+import { openOwnPreview } from './ownPreview.ts'
 import { Viewer } from './viewer.ts'
 
 /** The strokes over the own screen share, painted into its frames */
@@ -34,14 +37,87 @@ type Connection = {
 let connection: Connection | null = null
 const connectionReady = Promise.withResolvers<void>()
 
+/** Whether there is a window over the shared screen to draw in, see overlay.main.ts */
+let overlayAvailable = false
+/** The preview of the own share being drawn on, see ownPreview.ts */
+let closePreview: (() => void) | null = null
+/** The presenter's drawing in this window: what the Host sends it */
+const localListeners = new Set<(payload: AnPayload) => void>()
+
+/** The presenter drawing over the own screen, in the window over it: see overlay.main.ts */
+export const ownScreen = reactive({
+	/** Sharing a screen or a window that can be drawn on here */
+	available: false,
+	drawing: false,
+})
+
+/**
+ * Start or stop drawing over the own screen
+ *
+ * @param on - On or off
+ */
+function drawOwn(on: boolean) {
+	if (!on && closePreview) {
+		closePreview()
+		closePreview = null
+		ownScreen.drawing = false
+		return
+	}
+	if (!connection || (on && !ownScreen.available)) {
+		return
+	}
+	const api = window.TALK_DESKTOP.annotations
+	if (overlayAvailable) {
+		api?.drawOwn(on, connection.viewer.sessionId)
+		return
+	}
+	// No window over the screen here: a preview of the share in this window
+	closePreview?.()
+	closePreview = null
+	const track = on ? capture.cloneSource() : null
+	if (track) {
+		const host = connection.host
+		closePreview = openOwnPreview(track, connection.viewer.sessionId, {
+			toHost: (message) => host.local(message),
+			fromHost: (listener) => {
+				localListeners.add(listener)
+				return () => localListeners.delete(listener)
+			},
+		}, capture.scene.names, () => drawOwn(false))
+	}
+	ownScreen.drawing = !!closePreview
+}
+
 /**
  * Paint the strokes into the own screen shares. Called once when the page starts, after the
  * screenshare indicator.
  */
 export function setupAnnotationCapture() {
 	capture.install()
+	const api = window.TALK_DESKTOP.annotations
 	// The window with the strokes over the own screen follows the share
-	capture.onSharingChange(() => window.TALK_DESKTOP.annotations?.share(capture.sourceId))
+	capture.onSharingChange((sharing) => {
+		api?.share(capture.sourceId, capture.captureSize)
+		// Over the own screen where a window can be put there, else over a preview of the share
+		ownScreen.available = sharing
+		if (!sharing) {
+			drawOwn(false)
+			ownScreen.drawing = false
+		}
+	})
+	api?.on('overlayAvailable', (value: boolean) => {
+		overlayAvailable = value
+	})
+	api?.on('ownDrawing', (on: boolean) => {
+		ownScreen.drawing = on
+	})
+	// The presenter's own drawing, from the window over the screen
+	api?.on('fromOverlay', (payload: Record<string, unknown>) => {
+		const message = parseAnMessage({ ...payload, type: AN_TYPE, v: AN_VERSION })
+		if (message) {
+			connection?.host.local(message)
+		}
+	})
 }
 
 /**
@@ -58,7 +134,12 @@ function attach(options: AttachOptions) {
 	const { signaling, callParticipantCollection } = options
 	const channel = new Channel(signaling)
 	const peers = reactive(new Map<string, AnPeer>())
-	const host = new Host(channel, callParticipantCollection, capture)
+	const host = new Host(channel, callParticipantCollection, capture, (payload) => {
+		window.TALK_DESKTOP.annotations?.toOverlay(payload)
+		for (const listener of localListeners) {
+			listener(payload)
+		}
+	})
 	const viewer = new Viewer(channel, peers)
 	const call = { inCall: !!signaling.currentCallToken }
 
@@ -86,6 +167,7 @@ function attach(options: AttachOptions) {
 	const onLeaveCall = () => {
 		call.inCall = false
 		viewer.setDrawing(false)
+		drawOwn(false)
 		peers.clear()
 	}
 	const onConnect = () => {
@@ -120,6 +202,8 @@ function attach(options: AttachOptions) {
 		viewer,
 		peers,
 		dispose() {
+			// The drawing over the own screen is subscribed to this Host
+			drawOwn(false)
 			stopListening()
 			stopSharingListener()
 			callParticipantCollection.off('add', onAdd)
@@ -221,7 +305,7 @@ function mountCallButton(element: HTMLElement): () => void {
 		if (disposed || !connection) {
 			return
 		}
-		app = createApp(AnnotationCallButton, { viewer: connection.viewer })
+		app = createApp(AnnotationCallButton, { viewer: connection.viewer, ownScreen, drawOwn })
 		app.mount(element)
 	})
 

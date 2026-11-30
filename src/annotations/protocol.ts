@@ -51,6 +51,10 @@ export const LIMITS = Object.freeze({
 	LASER_TRAIL: 1000,
 	/** The presenter sends the still screen again after this long without a frame */
 	KEEP_ALIVE: 1000,
+	/** How often the presenter tells a drawer what the frames it sent carry */
+	FRAMES_INTERVAL: 50,
+	/** Frames in one fr message */
+	MAX_FRAMES_PER_MESSAGE: 100,
 })
 
 /** A stroke as it travels */
@@ -74,27 +78,41 @@ type Base<Op extends string> = { type: typeof AN_TYPE, v: typeof AN_VERSION, op:
 export type AnHello = Base<'hello'> & { host: boolean, re?: boolean }
 /** Viewer → presenter: start or stop receiving the strokes, with the drawing mode */
 export type AnSub = Base<'sub'> & { on: boolean }
+/**
+ * A change from a drawer carries n, counting the drawer's changes from 1: the presenter says by
+ * it which of them a frame of the video carries, see AnFrames
+ */
+type Numbered = { n?: number }
+
 /** A whole stroke, new or replacing the one with the same id. a: the author, from the presenter only */
-export type AnAdd = Base<'add'> & { s: AnStroke, a?: string, done?: boolean }
+export type AnAdd = Base<'add'> & Numbered & { s: AnStroke, a?: string, done?: boolean }
 /** More points of a path stroke */
-export type AnPts = Base<'pts'> & { id: number, p: number[], a?: string, done?: boolean }
+export type AnPts = Base<'pts'> & Numbered & { id: number, p: number[], a?: string, done?: boolean }
 /** Remove strokes, by author and id */
-export type AnDel = Base<'del'> & { ids: [string, number][] }
+export type AnDel = Base<'del'> & Numbered & { ids: [string, number][] }
 /** Presenter → viewers: everything was removed */
 export type AnClear = Base<'clear'>
 /** Presenter → a viewer who starts drawing: what is drawn already, in parts; first replaces all */
 export type AnScene = Base<'scene'> & { list: { a: string, s: AnStroke, done?: boolean }[], first: boolean }
 
 /** Move a stroke of anyone by a distance, in frame units; sent in parts while it is dragged */
-export type AnMove = Base<'move'> & { key: [string, number], dx: number, dy: number }
+export type AnMove = Base<'move'> & Numbered & { key: [string, number], dx: number, dy: number }
 
 /** Change the colour or the width of a stroke of anyone (not of a laser) */
-export type AnStyle = Base<'style'> & { key: [string, number], c?: string, w?: number }
+export type AnStyle = Base<'style'> & Numbered & { key: [string, number], c?: string, w?: number }
 
 /** Show or hide the numbers of the strokes, for everyone */
-export type AnOpt = Base<'opt'> & { numbers: boolean }
+export type AnOpt = Base<'opt'> & Numbered & { numbers: boolean }
 
-export type AnMessage = AnHello | AnSub | AnAdd | AnPts | AnDel | AnClear | AnScene | AnMove | AnStyle | AnOpt
+/**
+ * Presenter → a drawer: the frames of the video sent lately, as triples of numbers: the
+ * frame's timestamp in microseconds, the last change n of that drawer it carries, and 1 when the
+ * strokes are painted into it (0: passed on as captured). The drawer finds each frame it shows
+ * by its RTP timestamp, see videoSync.ts.
+ */
+export type AnFrames = Base<'fr'> & { f: number[] }
+
+export type AnMessage = AnHello | AnSub | AnAdd | AnPts | AnDel | AnClear | AnScene | AnMove | AnStyle | AnOpt | AnFrames
 export type AnPayload = AnMessage extends infer M ? M extends AnMessage ? Omit<M, 'type' | 'v'> : never : never
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -147,6 +165,9 @@ export function parseAnMessage(raw: unknown): AnMessage | null {
 	if (raw.done !== undefined && typeof raw.done !== 'boolean') {
 		return null
 	}
+	if (raw.n !== undefined && !isInt(raw.n, 1, Number.MAX_SAFE_INTEGER)) {
+		return null
+	}
 	switch (raw.op) {
 		case 'hello':
 			return typeof raw.host === 'boolean' && (raw.re === undefined || typeof raw.re === 'boolean') ? raw as AnHello : null
@@ -163,6 +184,11 @@ export function parseAnMessage(raw: unknown): AnMessage | null {
 				: null
 		case 'clear':
 			return raw as AnClear
+		case 'fr':
+			return Array.isArray(raw.f) && raw.f.length % 3 === 0 && raw.f.length <= LIMITS.MAX_FRAMES_PER_MESSAGE * 3
+				&& raw.f.every((value) => isInt(value, 0, Number.MAX_SAFE_INTEGER))
+				? raw as AnFrames
+				: null
 		case 'opt':
 			return typeof raw.numbers === 'boolean' ? raw as AnOpt : null
 		case 'style':

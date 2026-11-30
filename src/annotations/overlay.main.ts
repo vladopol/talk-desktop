@@ -5,7 +5,8 @@
 
 /*
  * The presenter sees the strokes on the real screen: a transparent click-through window over
- * the shared screen or window, painting the same strokes the video carries.
+ * the shared screen or window, painting the same strokes the video carries. The presenter
+ * draws in it too: then it takes the mouse where a tool is used and shows the toolbar.
  * See ANNOTATIONS.md, "The presenter's screen".
  */
 
@@ -13,12 +14,15 @@ import type { Rectangle, WebContents } from 'electron'
 import type { OsRect } from '../remote-control/injector.types.ts'
 import type { SceneChange } from './scene.ts'
 
-import { BrowserWindow, ipcMain, screen } from 'electron'
+import { app, BrowserWindow, ipcMain, screen } from 'electron'
+import { appendFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { getNativeWindowId, passThroughWindowIds } from '../app/passThroughWindows.ts'
 import { excludeFromCaptureOnWindows } from '../app/screenshareIndicator.window.ts'
 import { isMac, isWindows } from '../app/system.utils.ts'
 import { getWindowUrl } from '../app/utils.ts'
 import { getSourceRectGetter } from '../remote-control/session.main.ts'
+import { canOverlayOnLinux, getLinuxSourceRectGetter, isLinux } from './linux.main.ts'
 import { applyChange, Scene } from './scene.ts'
 
 /** How often the place of a shared window is checked: it follows the window this late */
@@ -35,12 +39,26 @@ let getRect: (() => OsRect | null) | null = null
 let pollTimer: NodeJS.Timeout | null = null
 let lastBounds: Rectangle | null = null
 let owner: WebContents | null = null
+/** The own session id while the presenter draws in the window, else null */
+let ownDrawing: string | null = null
+/** Whether the window takes the mouse now, while the presenter draws */
+let pointerWanted = false
+/** Where the toolbar and its menus are in the window, while the presenter draws */
+let controls: { x: number, y: number, width: number, height: number }[] = []
+/** Linux: whether the pointer is over them, looked up by the main process */
+let overControls = false
+let pointerTimer: NodeJS.Timeout | null = null
+/** How often the pointer is looked up on Linux */
+const POINTER_POLL = 50
 
 /**
- * Whether the window can be shown on this OS. On Linux a screen-sized transparent window turns
- * black where the compositor or the alpha visual is missing, covering the whole screen.
+ * Whether the window can be shown. On Linux only as an X11 client with a compositor, see
+ * linux.main.ts: without one a screen-sized transparent window turns black, covering the screen.
  */
-const supported = isWindows || isMac
+const supported = () => isWindows || isMac || canOverlayOnLinux()
+
+/** Whether there is a window over the shared source now, for the presenter to draw in */
+let available = false
 
 /**
  * @param rect - In OS coordinates: physical pixels on Windows, points on macOS
@@ -103,11 +121,19 @@ function createOverlay(bounds: Rectangle) {
 	window.webContents.on('did-finish-load', () => {
 		overlayReady = true
 		sendAll()
+		if (ownDrawing) {
+			sendToOverlay('draw', true, ownDrawing)
+		}
+		applyPointer()
 	})
 	// Shown before taking the display affinity, the same way as the border
 	window.once('ready-to-show', () => {
 		window.showInactive()
 		excludeFromCaptureOnWindows(window)
+		if (isLinux) {
+			// An X11 window manager may take "above" only from a window it shows already
+			window.setAlwaysOnTop(true, 'screen-saver')
+		}
 		updateVisibility()
 	})
 	window.loadURL(getWindowUrl('annotations'))
@@ -153,6 +179,74 @@ function poll() {
 }
 
 /**
+ * Let the mouse through to the screen, or take it: while the presenter draws, where a tool is
+ * used and over the toolbar
+ */
+function applyPointer() {
+	if (!overlay || overlay.isDestroyed()) {
+		return
+	}
+	const takes = !!ownDrawing && (pointerWanted || overControls)
+	// While drawing, the moves come through anyway: the window finds out where the toolbar is
+	overlay.setIgnoreMouseEvents(!takes, { forward: !!ownDrawing })
+	overlay.setFocusable(!!ownDrawing)
+	if (isWindows) {
+		// Disabled, it takes no input at all; enabled, the remote control's hit test stops at it
+		overlay.setEnabled(!!ownDrawing)
+	}
+	if (takes && !overlay.isFocused()) {
+		overlay.focus()
+	}
+}
+
+/**
+ * Linux: is the pointer over the toolbar or its menus?
+ */
+function pollPointer() {
+	if (!overlay || overlay.isDestroyed()) {
+		return
+	}
+	const point = screen.getCursorScreenPoint()
+	const bounds = overlay.getContentBounds()
+	const x = point.x - bounds.x
+	const y = point.y - bounds.y
+	const over = controls.some((rect) => x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height)
+	if (over !== overControls) {
+		overControls = over
+		applyPointer()
+	}
+}
+
+/**
+ * The presenter starts or stops drawing in the window over the own screen
+ *
+ * @param sessionId - The own session id, or null to stop
+ */
+function setOwnDrawing(sessionId: string | null) {
+	if (ownDrawing === sessionId) {
+		return
+	}
+	ownDrawing = sessionId
+	pointerWanted = false
+	overControls = false
+	controls = []
+	if (pointerTimer) {
+		clearInterval(pointerTimer)
+		pointerTimer = null
+	}
+	// A window that lets the mouse through gets no mouse moves on Linux: where the pointer is
+	// is looked up here, to give the toolbar the mouse
+	if (sessionId && isLinux) {
+		pointerTimer = setInterval(pollPointer, POINTER_POLL)
+	}
+	sendToOverlay('draw', !!sessionId, sessionId)
+	applyPointer()
+	if (owner && !owner.isDestroyed()) {
+		owner.send('annotations:ownDrawing', !!sessionId)
+	}
+}
+
+/**
  *
  */
 function destroyOverlay() {
@@ -186,26 +280,83 @@ function sendAll() {
 }
 
 /**
+ * Record in annotations.log, in the app's log directory, where the presenter draws and why: on
+ * Linux the graphics session decides it, and nothing else tells it afterwards (the server only
+ * sees "X11; Linux" in the user agent, also under Wayland)
+ *
+ * @param sourceId - What is shared
+ * @param size - The size of the captured frames
+ * @param overlayShown - Whether there is a window over the screen
+ */
+function logShare(sourceId: string, size: { width: number, height: number } | null, overlayShown: boolean) {
+	const env = process.env
+	const line = JSON.stringify({
+		time: new Date().toISOString(),
+		event: 'share',
+		kind: sourceId.split(':')[0],
+		size,
+		platform: process.platform,
+		drawOn: overlayShown ? 'window over the screen' : 'preview in the Talk window',
+		...(process.platform === 'linux'
+			? {
+					session: env.XDG_SESSION_TYPE ?? null,
+					wayland: !!env.WAYLAND_DISPLAY,
+					x11: !!env.DISPLAY,
+					desktop: env.XDG_CURRENT_DESKTOP ?? null,
+					ozone: app.commandLine.getSwitchValue('ozone-platform') || null,
+					flatpak: !!env.FLATPAK_ID,
+				}
+			: {}),
+	}) + '\n'
+	console.info('[annotations]', line.trim())
+	appendFile(join(app.getPath('logs'), 'annotations.log'), line).catch(() => {})
+}
+
+/**
+ * Tell the Talk window that shares whether the presenter draws in the window over the screen,
+ * or over a preview of the share
+ *
+ * @param value - Whether there is a window over the screen
+ */
+function setAvailable(value: boolean) {
+	available = value
+	if (owner && !owner.isDestroyed()) {
+		owner.send('annotations:overlayAvailable', value)
+	}
+}
+
+/**
  * A screen or a window started or stopped being shared
  *
  * @param sourceId - The sourceId, or null
+ * @param size - The size of the captured frames
  */
-async function share(sourceId: string | null) {
+async function share(sourceId: string | null, size: { width: number, height: number } | null = null) {
 	if (sourceId === sharedSourceId) {
 		return
 	}
 	sharedSourceId = sourceId
+	setOwnDrawing(null)
 	destroyOverlay()
+	setAvailable(false)
 	scene.clear()
 	scene.numbers = false
-	if (!sourceId || !supported) {
+	if (!sourceId || !supported()) {
+		if (sourceId) {
+			logShare(sourceId, size, false)
+		}
 		return
 	}
-	const getter = await getSourceRectGetter(sourceId).catch(() => null)
+	const getter = await (isLinux ? getLinuxSourceRectGetter(sourceId, size) : getSourceRectGetter(sourceId)).catch(() => null)
 	// Replaced while it was being resolved
-	if (sharedSourceId !== sourceId || !getter) {
+	if (sharedSourceId !== sourceId) {
 		return
 	}
+	logShare(sourceId, size, !!getter)
+	if (!getter) {
+		return
+	}
+	setAvailable(true)
 	getRect = getter
 	const kind = sourceId.split(':')[0]
 	pollTimer = setInterval(poll, kind === 'window' ? WINDOW_POLL : SCREEN_POLL)
@@ -216,10 +367,12 @@ async function share(sourceId: string | null) {
  * Listen to the Talk window that shares
  */
 export function setupAnnotationsOverlay() {
-	ipcMain.on('annotations:share', (event, sourceId: unknown) => {
+	ipcMain.on('annotations:share', (event, sourceId: unknown, size: unknown) => {
 		if (sourceId !== null && typeof sourceId !== 'string') {
 			return
 		}
+		const frame = size as { width?: unknown, height?: unknown } | null
+		const frameSize = frame && typeof frame.width === 'number' && typeof frame.height === 'number' ? { width: frame.width, height: frame.height } : null
 		if (sourceId) {
 			owner = event.sender
 			// A closed Talk window never says that sharing ended
@@ -227,7 +380,42 @@ export function setupAnnotationsOverlay() {
 		} else if (owner !== event.sender) {
 			return
 		}
-		share(sourceId)
+		share(sourceId, frameSize)
+	})
+	ipcMain.on('annotations:drawOwn', (event, on: unknown, sessionId: unknown) => {
+		if (event.sender !== owner || !sharedSourceId) {
+			return
+		}
+		setOwnDrawing(on === true && typeof sessionId === 'string' && sessionId && available ? sessionId : null)
+	})
+	// The drawing in the window and the presenter's Host in the Talk window talk through here
+	ipcMain.on('annotations:toOverlay', (event, payload: unknown) => {
+		if (event.sender === owner && ownDrawing && payload && typeof payload === 'object') {
+			sendToOverlay('message', payload)
+		}
+	})
+	ipcMain.on('annotations:fromOverlay', (event, payload: unknown) => {
+		if (overlay && event.sender === overlay.webContents && ownDrawing && owner && !owner.isDestroyed() && payload && typeof payload === 'object') {
+			owner.send('annotations:fromOverlay', payload)
+			// The toolbar closed
+			if ((payload as { op?: unknown, on?: unknown }).op === 'sub' && (payload as { on?: unknown }).on === false) {
+				setOwnDrawing(null)
+			}
+		}
+	})
+	ipcMain.on('annotations:pointer', (event, wanted: unknown) => {
+		if (overlay && event.sender === overlay.webContents) {
+			pointerWanted = wanted === true
+			applyPointer()
+		}
+	})
+	ipcMain.on('annotations:controls', (event, rects: unknown) => {
+		if (overlay && event.sender === overlay.webContents && Array.isArray(rects)) {
+			type Rect = { x: number, y: number, width: number, height: number }
+			const isRect = (rect: unknown): rect is Rect => !!rect && typeof rect === 'object'
+				&& (['x', 'y', 'width', 'height'] as const).every((key) => typeof (rect as Record<string, unknown>)[key] === 'number')
+			controls = rects.filter(isRect).slice(0, 20)
+		}
 	})
 	ipcMain.on('annotations:change', (event, change: SceneChange) => {
 		if (event.sender !== owner || !sharedSourceId || typeof change?.t !== 'string') {

@@ -119,14 +119,32 @@ const TALK_DESKTOP = {
 	 * screen, in a window of their own
 	 */
 	annotations: {
-		/** @param {string|null} sourceId - The sourceId being shared, or null */
-		share: (sourceId) => ipcRenderer.send('annotations:share', sourceId),
+		/**
+		 * @param {string|null} sourceId - The sourceId being shared, or null
+		 * @param {{ width: number, height: number }|null} [size] - The size of the captured frames
+		 */
+		share: (sourceId, size = null) => ipcRenderer.send('annotations:share', sourceId, size),
 		/** @param {object} change - A change of the strokes */
 		change: (change) => ipcRenderer.send('annotations:change', change),
 		/**
+		 * The Talk window that shares: turn drawing over the own screen on or off
+		 *
+		 * @param {boolean} on - On or off
+		 * @param {string} sessionId - The own signaling session id: the author of the strokes
+		 */
+		drawOwn: (on, sessionId) => ipcRenderer.send('annotations:drawOwn', on, sessionId),
+		/** @param {object} payload - The Talk window that shares: a message to the drawing in the window over the screen */
+		toOverlay: (payload) => ipcRenderer.send('annotations:toOverlay', payload),
+		/** @param {object} payload - The window over the screen: a message from the drawing to the Talk window */
+		fromOverlay: (payload) => ipcRenderer.send('annotations:fromOverlay', payload),
+		/** @param {boolean} wanted - The window over the screen: whether it takes the mouse, or lets it through */
+		pointer: (wanted) => ipcRenderer.send('annotations:pointer', wanted),
+		/** @param {{ x: number, y: number, width: number, height: number }[]} rects - The window over the screen: where its toolbar is */
+		controls: (rects) => ipcRenderer.send('annotations:controls', rects),
+		/**
 		 * Subscribe to an event of the window over the screen
 		 *
-		 * @param {'scene'|'change'} name - Event
+		 * @param {'scene'|'change'|'draw'|'message'|'ownDrawing'|'fromOverlay'|'overlayAvailable'} name - Event
 		 * @param {(...args: unknown[]) => void} callback - Called with the event arguments
 		 * @return {() => void} Unsubscribe
 		 */
