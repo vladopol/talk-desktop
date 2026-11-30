@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 and build-an-2 tried in calls, build-an-3 with the fixes.**
+**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 with the fixes.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -159,15 +159,26 @@ The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signal
     is not their own.
   - **Shapes** are painted into the video while they are dragged, so that everyone sees them
     grow. For the drawer, the video shows the shape a moment behind the pointer: one rectangle
-    following the other.
-    - When the drag starts, the drawer's client takes a snapshot of the video (`ShapeCovers` in
-      `echo.ts`).
-    - The area the shape has covered so far is painted over with that snapshot, and the shape as
-      it is now goes on top.
-    - Once the video shows the shape where it was let go, the cover goes.
-    - For those moments, whatever changes on the shared screen under the shape is not visible to
-      the drawer.
-    - build-an-2 kept dragged shapes out of the video: they appeared out of nowhere for everyone.
+    following the other. The single video is the same for everyone, so the lagging copy cannot
+    be kept out of it for the drawer alone. It is cut out on the drawer's side instead
+    (`ShapeCovers` in `echo.ts`):
+    - Every position of the shape while it is dragged is kept. The ones the video shows now are
+      found in a small copy of the current frame (640 px wide): at 16 points along each copy's
+      line, those no other copy passes through, does the frame have the shape's colour?
+      Without a match, the copies around the measured delay are taken. Their neighbours are
+      always added.
+    - Only thin bands along those copies are cut out (the line plus 8 video pixels). The band of
+      the shape where it is now is left out, since the shape is painted there on top. So the
+      sides a rectangle keeps while dragged stay live video.
+    - The bands are filled from a background kept up to date from the video, wherever no copy
+      can be, on every frame. Movement on the shared screen stays visible everywhere but in
+      those bands, and there it is a few frames old.
+    - Once the video shows the shape where it was let go, nothing is cut out any more.
+    - Earlier versions:
+      - build-an-2 kept dragged shapes out of the video, so they appeared out of nowhere for
+        everyone.
+      - build-an-3 covered the whole area of the drag with a snapshot taken when it started, so
+        movement under the shape froze.
 - **Erasing.** The eraser hit-tests the local copy of the scene, about 8 px around the pointer.
 - **Undo and redo** cover the drawer's own actions: adding a stroke, erasing (also others'
   strokes), and "Erase everything". Erased strokes come back as the drawer's own copies, because
@@ -238,6 +249,29 @@ preview is behind the "You are sharing a screen" placeholder anyway.
 - **Not yet:** the presenter drawing in it, and hiding it while another window covers a shared
   window.
 
+## How others do it
+
+Public documentation only (2026-11-30); none of them describe how the strokes travel:
+
+- **Kontur.Talk** ([help](https://kontur.ru/talk/spravka/8696),
+  [2023 update](https://kontur.ru/talk/spravka/47026-novye_vozmozhnosti_chtoby_risovat_na_ekrane),
+  [2025 update](https://kontur.ru/talk/spravka/82475-rasshirili_vozmozhnosti_risovaniya_na_ekrane)):
+  - drawing is started from the desktop app, and only on a share of the **whole screen**;
+  - participants in a browser can draw too, on phones they only see the strokes;
+  - the 2025 update added text, arrows and moving shapes.
+- **Microsoft Teams** ([support](https://support.microsoft.com/office/use-annotation-while-sharing-your-screen-in-microsoft-teams-876ba527-7112-437e-b410-5aec7363c473)):
+  - a Microsoft Whiteboard layer over the shared screen;
+  - the presenter decides whether everyone may annotate;
+  - only for whole-screen shares, started from the desktop client;
+  - web users can join in.
+- **Webex** ([help](https://help.webex.com/article/ny9hlueb)): a separate transparent layer over
+  the shared content.
+
+The restriction to whole-screen shares suggests the usual design: a layer over the presenter's
+screen, captured with it. This module paints into the frames instead, which also works for a
+single window. The price is that the drawer's own lagging copy has to be dealt with on the
+drawer's side.
+
 ## Connecting to Talk
 
 **No change to spreed.** spreed calls one connector, `OCA.Talk.Desktop.remoteControl`
@@ -282,6 +316,10 @@ own line is no longer doubled. Fixed in build-an-3:
 - dragged shapes appeared out of nowhere;
 - a piece of the laser flashed on the presenter's screen after it faded;
 - one colour was shared by all tools.
+
+**build-an-3, tested on 2026-11-30:** shapes grow for everyone. But movement on the shared
+screen under a shape froze for the drawer while dragging, because the whole area was covered
+with a snapshot. build-an-4 cuts out only the lagging copies (see "Shapes" above).
 
 **Stage 2:**
 
