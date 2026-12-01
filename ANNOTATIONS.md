@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-11 built and tested, build-an-12 not yet.**
+**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-12 built and tested, build-an-13 (hardening, dashed line, triangle) not yet.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -124,9 +124,10 @@ in `src/annotations/protocol.ts`.
 
 | op | Direction | Fields | Meaning |
 |---|---|---|---|
-| `hello` | everyone ↔ everyone | `host`, `re?` | The module is there; `host`: this client shares and takes strokes. Sent to every participant on joining the call, when sharing starts or stops, and on reconnect; every first hello is answered once |
+| `hello` | everyone ↔ everyone | `host`, `re?`, `b?` | The module is there; `host`: this client shares and takes strokes; `b`: it takes `adds` and sends `scene.next`. Sent to every participant on joining the call, when sharing starts or stops, and on reconnect; every first hello is answered once |
 | `sub` | viewer → presenter | `on` | Drawing mode on or off for that share. On: the presenter sends the scene |
-| `scene` | presenter → viewer | `list[{a, s, done?}]`, `first` | What is drawn already, in parts of at most 48 KiB |
+| `scene` | presenter → viewer | `list[{a, s, done?}]`, `first`, `next?` | What is drawn already, in parts of at most 48 KiB (bytes, with the envelope). `next`, in the first part: the lowest stroke id the viewer has never used on this screen, erased strokes included. With `first: false` it also passes on strokes put back by `adds` |
+| `adds` | drawer → presenter | `list[{a?, s}]` | Put finished strokes back at once (an undone erase, "erase all" undone). `a`: the author the stroke had; it keeps its author and id. Taken only where no stroke has that key, and only ids the author used. Sent only to a presenter that said `b` |
 | `add` | both | `s`, `a?`, `done?` | A whole stroke, new or replacing the one with the same id (shapes while they are being dragged, the first part of a path) |
 | `pts` | both | `id`, `p`, `a?`, `done?` | More points of a path stroke, every 50 ms while drawing |
 | `del` | both | `ids[[author, id]]` | Erase strokes. Anyone may erase anything, as on a whiteboard |
@@ -136,7 +137,7 @@ in `src/annotations/protocol.ts`.
 | `fr` | presenter → drawer | `f` | The frames sent lately: triples of the timestamp in µs, the drawer's last change `n` the frame carries, and 1 if it went through the canvas. Every 50 ms, at most 100 frames |
 | `move` | both | `key[author, id]`, `dx`, `dy` | Move a stroke of anyone by a distance, every 50 ms while dragged. Every side clamps it the same way to stay in the frame |
 
-`n` (build-an-10): every change a drawer sends (`add`, `pts`, `del`, `move`, `style`, `opt`)
+`n` (build-an-10): every change a drawer sends (`add`, `adds`, `pts`, `del`, `move`, `style`, `opt`)
 is numbered from 1. The presenter does not relay it. Clients without it still work: the
 drawer then reckons what the video shows by time.
 
@@ -154,6 +155,8 @@ call. Viewers take changes only from the presenter they subscribed to.
 | Strokes per author | 300 |
 | Text length | 500 characters |
 | Messages per second, per sending session | 200 |
+| Messages per second a drawer sends; more wait in a queue, in order | 50 |
+| A laser not finished, without new points, is dropped after | 5 s |
 
 The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signaling server.
 
@@ -263,9 +266,9 @@ colour and thickness are kept in `localStorage`.
 | Cursor | The mouse goes to Talk again: zoom, double click |
 | Move | Pick a stroke of anyone (a dashed frame, shown to the mover only) and drag it; Delete or Backspace removes it. The options of the button open with it and change the picked stroke's colour and thickness |
 | Pen | Pen or highlighter |
-| Arrow | Arrow or line |
-| Shapes | Rectangle or ellipse |
-| Text | Click, type; Enter starts a new line, Ctrl/Cmd+Enter or a click beside it places the text, Esc cancels. The field grows to the right as typed |
+| Arrow | Arrow, line or dashed line |
+| Shapes | Rectangle, ellipse or triangle. The triangle's top is in the middle of the side where the drag starts: dragged upwards, it points down |
+| Text | Click, type; Enter starts a new line, Ctrl/Cmd+Enter or a click beside it places the text, Esc cancels. The field grows to the right as typed, one line high until Enter, up to the frame's right edge; there it scrolls, it does not wrap |
 | Eraser | Click or drag over strokes |
 | Laser | Glowing line that thins and fades from its tail: each point lives 1 s, so it trails the pointer |
 | Undo, Redo | |
@@ -583,6 +586,66 @@ The presenter draws on the own screen too, see "The presenter's screen".
 - [ ] A presenter switch "Allow drawing" (`hello.host = false`).
 - [ ] Move the compositor into a worker if the main thread turns out to stutter in calls.
 - [ ] Names next to the strokes being drawn, as Kontur.Talk does.
+
+### Hardening (after build-an-12)
+
+From the improvement plan of 2026-12-01: the fixes that need no change of behaviour between
+clients, and the caching of the painting. Covered by Node tests of the Viewer, the Host and the
+compositor over a fake signaling (session scratchpad `antest/`, `logic.test.ts` and
+`capture.test.ts`), which fail on build-an-12 and pass now, and by the Electron loopback bed.
+
+- **Ids.** A drawer's stroke ids go on from where they were: the presenter's panel keeps its
+  counter while closed, and the Host tells the next id in `scene.next`, deleted strokes
+  included. Reopening the panel replaced the earlier strokes before.
+- **History.** Undo and redo keep a stroke's author and id: an erased stroke of anyone comes
+  back under its key (`adds`), so a move or a restyle in the history still finds it. With a
+  presenter of an older build it comes back as an own stroke and the history follows its new
+  key. Undoing a restyle restores only what it changed.
+- **Putting back many strokes.** Undoing "erase all" sends the strokes in `adds` messages of up
+  to 48 KiB, under their authors (1 000 strokes of four authors come back whole). Every drawer
+  sends at most 50 messages a second, the rest wait in order: the presenter dropped what was
+  over its limit before (198 of 300).
+- **Ending gestures.** Closing the panel finishes the stroke or drag as it is; the presenter
+  leaving or stopping drops it and empties the copy and the history; a drawer leaving finishes
+  their strokes at the presenter, so their name does not stay. A new drag no longer carries
+  distance from an earlier one.
+- **Laser.** Lasers gone are dropped from the drawer's copy over another's video too (it filled
+  up to 300 and new ones stopped showing), with what is kept about them; a laser whose end was
+  lost goes after 5 s.
+- **Frames not missed.** A change while the encoder is busy is sent right when it takes frames
+  again (it waited for the keep-alive, up to a second, before).
+- **Painting in layers.** The finished strokes are kept painted (`LayeredPainter`): the video,
+  the window over the presenter's screen and the presenter's panel paint again only what is
+  drawn, a laser and the names. A name held still causes no repaints until it fades. Nothing
+  is kept when the scene is empty.
+- **Fewer points.** Pointer events merged by the browser go in at once; a path grows in place
+  and the versions sent are its lengths. On a straight stretch the points in between are left
+  out (within 3 units of 10 000, checked against all of them). A line longer than 4 000 points
+  goes on as a new stroke, undone together with it.
+- **Tools.** The head of an arrow can be picked, a text's width is measured as painted, strokes
+  are checked by their bounds first, and the eraser checks the way between two pointer events.
+  The gesture belongs to one pointer; its last position counts, `pointercancel` and a change
+  of tool finish it.
+- **Text field.** It stays at its place in the frame when the window is resized, ends at the
+  frame's edge, has the line spacing of the video, its letters start where the video paints
+  them, and keys of an input method composing a word are left alone.
+
+- **More shapes.** A dashed line (in the Arrow group) and a triangle (in Shapes): new kinds
+  `dashed` and `triangle`. A client of an older build does not know them: it drops such a stroke,
+  and before this version it dropped a whole part of the scene with one in it; from this version
+  on a part of the scene loses only the strokes it does not know. Everyone drawing needs this
+  build.
+- **Tool options closed on a click beside them** again: the options' ref sat inside `v-for` and
+  was a list, so the check threw.
+
+**Left for discussion before any work** (they change what clients of different builds do):
+the presenter confirming each change to its author and a defined order of conflicting edits
+(plan items 7–8), confirmed changes apart from frames shown (9), a versioned scene with gaps
+detected (10), sending the captured track as it is while nothing is drawn (13), frame stamps
+only while a drawer waits for the video (14), a byte budget and priorities for the presenter's
+relaying (15), and the marker painted twice where the window over the screen is in a capture of
+the whole screen (20: needs each OS and capture mode tried on real machines). The z-order of a
+stroke put back is not kept: it comes back on top.
 
 ## Measurements
 
