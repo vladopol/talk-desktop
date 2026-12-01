@@ -19,7 +19,9 @@ export const DEFAULT_COLORS: Partial<Record<AnTool, string>> = {
 	marker: '#fdd835',
 	arrow: '#e53935',
 	line: '#e53935',
+	dashed: '#e53935',
 	rect: '#e53935',
+	triangle: '#e53935',
 	ellipse: '#e53935',
 	text: '#e53935',
 }

@@ -17,7 +17,7 @@ export const AN_VERSION = 1
 /** Positions are integers 0…COORD_MAX across the frame */
 export const COORD_MAX = 10_000
 
-export const TOOLS = ['pen', 'marker', 'laser', 'line', 'arrow', 'rect', 'ellipse', 'text'] as const
+export const TOOLS = ['pen', 'marker', 'laser', 'line', 'arrow', 'rect', 'ellipse', 'text', 'dashed', 'triangle'] as const
 export type AnTool = typeof TOOLS[number]
 
 /** Tools whose points are a free path, sent in parts while drawing; the others have two points */
@@ -196,11 +196,13 @@ export function parseAnMessage(raw: unknown): AnMessage | null {
 			return typeof raw.on === 'boolean' ? raw as AnSub : null
 		case 'add':
 			return isStroke(raw.s) ? raw as AnAdd : null
-		case 'adds':
-			return Array.isArray(raw.list) && raw.list.length > 0 && raw.list.length <= LIMITS.MAX_STROKES
-				&& raw.list.every((item) => isObject(item) && (item.a === undefined || isAuthor(item.a)) && isStroke(item.s))
-				? raw as AnAdds
-				: null
+		case 'adds': {
+			if (!Array.isArray(raw.list) || raw.list.length > LIMITS.MAX_STROKES) {
+				return null
+			}
+			const list = raw.list.filter((item) => isObject(item) && (item.a === undefined || isAuthor(item.a)) && isStroke(item.s))
+			return list.length ? { ...raw, list } as AnAdds : null
+		}
 		case 'pts':
 			return isInt(raw.id, 0, Number.MAX_SAFE_INTEGER) && isPoints(raw.p, LIMITS.MAX_POINTS_PER_MESSAGE) ? raw as AnPts : null
 		case 'del':
@@ -230,10 +232,10 @@ export function parseAnMessage(raw: unknown): AnMessage | null {
 				? raw as AnMove
 				: null
 		case 'scene':
+			// A stroke this version does not know (a tool added later) is left out, not the whole part
 			return typeof raw.first === 'boolean' && Array.isArray(raw.list) && raw.list.length <= LIMITS.MAX_STROKES
 				&& (raw.next === undefined || isInt(raw.next, 1, Number.MAX_SAFE_INTEGER))
-				&& raw.list.every((item) => isObject(item) && isAuthor(item.a) && isStroke(item.s) && (item.done === undefined || typeof item.done === 'boolean'))
-				? raw as AnScene
+				? { ...raw, list: raw.list.filter((item) => isObject(item) && isAuthor(item.a) && isStroke(item.s) && (item.done === undefined || typeof item.done === 'boolean')) } as AnScene
 				: null
 		default:
 			return null

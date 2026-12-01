@@ -421,6 +421,16 @@ function textSize(stroke: AnStroke) {
 const arrowHead = (stroke: AnStroke) => Math.max(stroke.w / 1000 * 4, 0.012)
 
 /**
+ * The top of a triangle drawn from one corner of its rectangle to the other: in the middle of the
+ * side where the drag started, so that dragging up draws it upside down
+ *
+ * @param ax - Where the drag started
+ * @param ay - Where the drag started
+ * @param bx - Where it is now
+ */
+const triangleTop = (ax: number, ay: number, bx: number) => [(ax + bx) / 2, ay] as const
+
+/**
  * Whether a point is near enough to a stroke's rectangle to be on it, checked before the
  * exact test
  *
@@ -527,6 +537,13 @@ export function hitsStroke(stroke: AnStroke, x: number, y: number, aspect: numbe
 			return segmentDistance(px, py, ax, ay, bx, ay) <= reach || segmentDistance(px, py, bx, ay, bx, by) <= reach
 				|| segmentDistance(px, py, bx, by, ax, by) <= reach || segmentDistance(px, py, ax, by, ax, ay) <= reach
 		}
+		case 'triangle': {
+			const [ax, ay] = point(0)
+			const [bx, by] = point(2)
+			const [tx, ty] = triangleTop(ax, ay, bx)
+			return segmentDistance(px, py, tx, ty, bx, by) <= reach || segmentDistance(px, py, bx, by, ax, by) <= reach
+				|| segmentDistance(px, py, ax, by, tx, ty) <= reach
+		}
 		case 'ellipse': {
 			const [ax, ay] = point(0)
 			const [bx, by] = point(2)
@@ -612,6 +629,25 @@ export function paintStroke(ctx: Context2D, entry: Pick<SceneEntry, 'stroke' | '
 				ctx.quadraticCurveTo(p[i]! * sx, p[i + 1]! * sy, mx * sx, my * sy)
 			}
 			ctx.lineTo(p[p.length - 2]! * sx, p[p.length - 1]! * sy)
+			ctx.stroke()
+			break
+		}
+		case 'dashed': {
+			// Dashes as long as the line is thick, rounded: they show at any thickness
+			ctx.setLineDash([lineWidth * 1.5, lineWidth * 2.5])
+			ctx.beginPath()
+			ctx.moveTo(p[0]! * sx, p[1]! * sy)
+			ctx.lineTo(p[2]! * sx, p[3]! * sy)
+			ctx.stroke()
+			break
+		}
+		case 'triangle': {
+			const [tx, ty] = triangleTop(p[0]! * sx, p[1]! * sy, p[2]! * sx)
+			ctx.beginPath()
+			ctx.moveTo(tx, ty)
+			ctx.lineTo(p[2]! * sx, p[3]! * sy)
+			ctx.lineTo(p[0]! * sx, p[3]! * sy)
+			ctx.closePath()
 			ctx.stroke()
 			break
 		}

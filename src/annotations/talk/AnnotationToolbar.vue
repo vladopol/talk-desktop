@@ -14,6 +14,7 @@ import IconClose from 'vue-material-design-icons/Close.vue'
 import IconCursorDefaultOutline from 'vue-material-design-icons/CursorDefaultOutline.vue'
 import IconCursorMove from 'vue-material-design-icons/CursorMove.vue'
 import IconDotsGrid from 'vue-material-design-icons/DotsGrid.vue'
+import IconDotsHorizontal from 'vue-material-design-icons/DotsHorizontal.vue'
 import IconEllipseOutline from 'vue-material-design-icons/EllipseOutline.vue'
 import IconEraser from 'vue-material-design-icons/Eraser.vue'
 import IconFormatListNumbered from 'vue-material-design-icons/FormatListNumbered.vue'
@@ -25,6 +26,7 @@ import IconPencilOutline from 'vue-material-design-icons/PencilOutline.vue'
 import IconRectangleOutline from 'vue-material-design-icons/RectangleOutline.vue'
 import IconRedo from 'vue-material-design-icons/Redo.vue'
 import IconTrashCanOutline from 'vue-material-design-icons/TrashCanOutline.vue'
+import IconTriangleOutline from 'vue-material-design-icons/TriangleOutline.vue'
 import IconUndo from 'vue-material-design-icons/Undo.vue'
 import { COLORS, hasColor } from './tools.ts'
 
@@ -82,6 +84,7 @@ const GROUPS: Group[] = [
 		tools: [
 			{ tool: 'arrow', label: t('talk_desktop', 'Arrow'), icon: IconArrowTopRight },
 			{ tool: 'line', label: t('talk_desktop', 'Line'), icon: IconMinus },
+			{ tool: 'dashed', label: t('talk_desktop', 'Dashed line'), icon: IconDotsHorizontal },
 		],
 		options: true,
 	},
@@ -91,6 +94,7 @@ const GROUPS: Group[] = [
 		tools: [
 			{ tool: 'rect', label: t('talk_desktop', 'Rectangle'), icon: IconRectangleOutline },
 			{ tool: 'ellipse', label: t('talk_desktop', 'Ellipse'), icon: IconEllipseOutline },
+			{ tool: 'triangle', label: t('talk_desktop', 'Triangle'), icon: IconTriangleOutline },
 		],
 		options: true,
 	},
@@ -111,7 +115,8 @@ const openGroup = ref<string | null>(null)
  * cut off at its edge otherwise
  */
 const groupButtons = new Map<string, HTMLElement>()
-const optionsElement = ref<HTMLElement | null>(null)
+/** The open options: a ref inside v-for, so Vue keeps it as a list */
+const optionsElements = ref<HTMLElement[]>([])
 const optionsStyle = ref<Record<string, string>>({})
 
 /**
@@ -134,7 +139,7 @@ function setGroupButton(id: string, element: unknown) {
 function onOutsidePointerDown(event: PointerEvent) {
 	const target = event.target as Node
 	const button = openGroup.value ? groupButtons.get(openGroup.value) : null
-	if (!optionsElement.value?.contains(target) && !button?.contains(target)) {
+	if (!optionsElements.value.some((element) => element.contains(target)) && !button?.contains(target)) {
 		openGroup.value = null
 	}
 }
@@ -259,7 +264,7 @@ function pick(group: Group, tool: ToolbarTool) {
 			<Teleport to="body">
 				<div
 					v-if="openGroup === group.id"
-					ref="optionsElement"
+					ref="optionsElements"
 					class="annotation-toolbar__options"
 					:style="optionsStyle">
 					<div v-if="group.tools.length > 1" class="annotation-toolbar__row">

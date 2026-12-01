@@ -225,6 +225,8 @@ OC.L10N.register(
     "Shapes" : "Фигуры",
     "Rectangle" : "Прямоугольник",
     "Ellipse" : "Эллипс",
+    "Dashed line" : "Пунктирная линия",
+    "Triangle" : "Треугольник",
     "Text" : "Текст",
     "Eraser" : "Ластик",
     "Laser pointer, fades away" : "Лазерная указка, исчезает сама",
