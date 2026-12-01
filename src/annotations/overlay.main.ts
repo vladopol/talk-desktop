@@ -11,6 +11,7 @@
  */
 
 import type { Rectangle, WebContents } from 'electron'
+import type * as Koffi from 'koffi'
 import type { OsRect } from '../remote-control/injector.types.ts'
 import type { SceneChange } from './scene.ts'
 
@@ -38,6 +39,8 @@ let sharedSourceId: string | null = null
 let getRect: (() => OsRect | null) | null = null
 let pollTimer: NodeJS.Timeout | null = null
 let lastBounds: Rectangle | null = null
+/** Logged once per window: should Windows keep fitting it, the poll puts it back every time */
+let fitLogged = false
 let owner: WebContents | null = null
 /** The own session id while the presenter draws in the window, else null */
 let ownDrawing: string | null = null
@@ -169,11 +172,61 @@ function poll() {
 	}
 	if (!overlay || overlay.isDestroyed()) {
 		overlayReady = false
+		fitLogged = false
 		overlay = createOverlay(bounds)
-	} else if (changed) {
-		overlay.setBounds(bounds)
+	} else if (changed || !sameBounds(overlay.getBounds(), bounds)) {
+		fitOverlay(overlay, rect!, bounds)
 	}
 	updateVisibility()
+}
+
+/**
+ * @param a - Bounds
+ * @param b - Bounds
+ * @return Whether they are the same, but for a pixel of rounding
+ */
+function sameBounds(a: Rectangle, b: Rectangle) {
+	return Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1 && Math.abs(a.width - b.width) <= 1 && Math.abs(a.height - b.height) <= 1
+}
+
+type SetWindowPos = (hwnd: bigint, after: bigint, x: number, y: number, cx: number, cy: number, flags: number) => boolean
+let setWindowPos: SetWindowPos | null | undefined
+const SWP_NOZORDER = 0x4
+const SWP_NOACTIVATE = 0x10
+const SWP_NOOWNERZORDER = 0x200
+
+/**
+ * Put the window over the shared source. Windows fits a window into the work area of its
+ * screen, leaving out the taskbar: the strokes in it were squeezed by the taskbar's height
+ * against the same strokes in the video (seen in build-an-11, where the window is in the video
+ * while the presenter draws). SetWindowPos takes the size as it is.
+ *
+ * @param window - The window over the source
+ * @param rect - The source, in OS coordinates
+ * @param bounds - The same in DIP
+ */
+function fitOverlay(window: BrowserWindow, rect: OsRect, bounds: Rectangle) {
+	window.setBounds(bounds)
+	if (!isWindows || sameBounds(window.getBounds(), bounds)) {
+		return
+	}
+	if (setWindowPos === undefined) {
+		setWindowPos = null
+		try {
+			// eslint-disable-next-line @typescript-eslint/no-require-imports -- koffi is a native module kept external from the bundle
+			const koffi = require('koffi') as typeof Koffi
+			setWindowPos = koffi.load('user32.dll').func('bool __stdcall SetWindowPos(uintptr_t hwnd, uintptr_t after, int x, int y, int cx, int cy, uint32_t flags)') as SetWindowPos
+		} catch (error) {
+			console.error('[annotations] Failed to bind SetWindowPos:', error)
+		}
+	}
+	const fitted = window.getBounds()
+	const hwnd = window.getNativeWindowHandle().readBigUInt64LE()
+	setWindowPos?.(hwnd, 0n, rect.x, rect.y, rect.width, rect.height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
+	if (!fitLogged) {
+		fitLogged = true
+		logLine({ event: 'overlay-fitted', wanted: bounds, fitted, now: window.getBounds() })
+	}
 }
 
 /**
@@ -325,6 +378,17 @@ function logShare(sourceId: string, size: { width: number, height: number } | nu
 				}
 			: {}),
 	}) + '\n'
+	console.info('[annotations]', line.trim())
+	appendFile(join(app.getPath('logs'), 'annotations.log'), line).catch(() => {})
+}
+
+/**
+ * Record an event in annotations.log
+ *
+ * @param data - What happened
+ */
+function logLine(data: Record<string, unknown>) {
+	const line = JSON.stringify({ time: new Date().toISOString(), ...data }) + '\n'
 	console.info('[annotations]', line.trim())
 	appendFile(join(app.getPath('logs'), 'annotations.log'), line).catch(() => {})
 }

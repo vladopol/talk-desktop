@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-10 built and tested, build-an-11 not yet.**
+**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-11 built and tested, build-an-12 not yet.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -559,6 +559,11 @@ The presenter draws on the own screen too, see "The presenter's screen".
   moved aside.
 - The text field grows to the right as typed; Enter starts a new line, Ctrl/Cmd+Enter places
   the text. The server's styles had given it a fixed width a few letters wide.
+- Windows fitted the window over the screen into the work area, without the taskbar: its strokes
+  were squeezed by the taskbar's height against the same strokes in the video, which showed as
+  soon as the window was in the video (seen in build-an-11). build-an-12 puts the window over the
+  whole screen with `SetWindowPos` when its bounds differ (`fitOverlay`), logged once as
+  `overlay-fitted` in `annotations.log`.
 - An author's name stayed in the video on macOS until the next stroke. The presenter stopped
   repainting when the encoder was busy at a frame of the fade, and did not paint the frame
   after the fade had ended; on a still screen no new frame came to clear it.
