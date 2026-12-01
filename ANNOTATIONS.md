@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-9 built and tested, build-an-10 not yet.**
+**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-10 built and tested, build-an-11 not yet.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -265,7 +265,7 @@ colour and thickness are kept in `localStorage`.
 | Pen | Pen or highlighter |
 | Arrow | Arrow or line |
 | Shapes | Rectangle or ellipse |
-| Text | Click, type, Enter (Shift+Enter for a new line, Esc to cancel) |
+| Text | Click, type; Enter starts a new line, Ctrl/Cmd+Enter or a click beside it places the text, Esc cancels. The field grows to the right as typed |
 | Eraser | Click or drag over strokes |
 | Laser | Glowing line that thins and fades from its tail: each point lives 1 s, so it trails the pointer |
 | Undo, Redo | |
@@ -295,7 +295,8 @@ preview is behind the "You are sharing a screen" placeholder anyway.
   - In build-an-2 the window was also hidden while there were no strokes. A hidden window does not
     paint, so its canvas kept the last frame of a fading laser, which flashed when it was shown
     again.
-- **Kept out of the capture**: `setContentProtection(true)`, on Windows also the display
+- **Kept out of the capture** while the presenter does not draw (`applyCaptureExclusion`):
+  `setContentProtection(true)`, on Windows also the display
   affinity of the border (`excludeFromCaptureOnWindows`). On macOS this works too: measured on
   2026-11-30 with Electron 44 on macOS (Darwin 27), a content-protected window, opaque or a
   transparent panel like this one, is not in a `getUserMedia` capture of the screen, while an
@@ -346,8 +347,10 @@ preview is behind the "You are sharing a screen" placeholder anyway.
     where the pointer is. With a drawing tool it takes the mouse everywhere. While drawing the
     window can take focus (keys: Esc, undo, Delete, text) and on Windows is enabled.
   - Closing the toolbar, leaving the call or stopping the share turns it off.
-  - The toolbar is in this window, so it is not in the video either (see "Kept out of the
-    capture"), but on Linux. It starts at the top centre of the shared screen or window, below the menu bar
+  - While the presenter draws, the window is not kept out of the capture (since build-an-11),
+    the same on all systems: the viewers see the toolbar where the presenter sees it, as on
+    Linux, where it cannot be kept out. Its strokes are then on the same pixels as the painted
+    ones (the highlighter comes out darker). It starts at the top centre of the shared screen or window, below the menu bar
     or a taskbar at the top, and can be dragged by its handle. Its place is kept apart from the
     place of the toolbar over someone else's share.
 - **Drawing over a preview of the own share** (`talk/ownPreview.ts`, build-an-10), only where
@@ -549,6 +552,17 @@ are gone. In the test bed (1920×1080, WebRTC loopback):
 
 The presenter draws on the own screen too, see "The presenter's screen".
 
+**build-an-11** (after build-an-10 was tested, 2026-12-01):
+
+- While the presenter draws on the own screen, the window is in the capture on Windows and
+  macOS too, toolbar and all, as on Linux: the same on all systems, and the toolbar can be
+  moved aside.
+- The text field grows to the right as typed; Enter starts a new line, Ctrl/Cmd+Enter places
+  the text. The server's styles had given it a fixed width a few letters wide.
+- An author's name stayed in the video on macOS until the next stroke. The presenter stopped
+  repainting when the encoder was busy at a frame of the fade, and did not paint the frame
+  after the fade had ended; on a still screen no new frame came to clear it.
+
 **Later:**
 
 - a snapshot with the strokes sent to the call's chat;
@@ -560,7 +574,7 @@ The presenter draws on the own screen too, see "The presenter's screen".
 
 - [x] The presenter sees the strokes on the real screen: see
   [The presenter's screen](#the-presenters-screen) (Windows, macOS)
-- [x] The presenter draws on their own screen (build-an-10, not tried in a call yet)
+- [x] The presenter draws on their own screen (build-an-10, tested in a call)
 - [ ] A presenter switch "Allow drawing" (`hello.host = false`).
 - [ ] Move the compositor into a worker if the main thread turns out to stutter in calls.
 - [ ] Names next to the strokes being drawn, as Kontur.Talk does.

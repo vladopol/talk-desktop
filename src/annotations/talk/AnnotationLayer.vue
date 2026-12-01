@@ -385,7 +385,8 @@ function onTextKeyDown(event: KeyboardEvent) {
 	event.stopPropagation()
 	if (event.key === 'Escape') {
 		textInput.value = null
-	} else if (event.key === 'Enter' && !event.shiftKey) {
+	} else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+		// Enter alone starts a new line; the text is placed by Ctrl/Cmd+Enter or a click beside it
 		event.preventDefault()
 		commitText()
 	}
@@ -773,6 +774,7 @@ const cursorClass = computed(() => `annotation-layer__surface--${tool.value}`)
 			:placeholder="t('talk_desktop', 'Text')"
 			:maxlength="LIMITS.MAX_TEXT"
 			rows="1"
+			wrap="off"
 			@keydown="onTextKeyDown"
 			@blur="commitText" />
 
@@ -845,8 +847,17 @@ const cursorClass = computed(() => `annotation-layer__surface--${tool.value}`)
 
 .annotation-layer__text {
 	position: absolute;
-	min-width: 120px;
+	/* Grows to the right as typed, down only by Enter: the server's styles give text fields a
+	   fixed width, which made the field a few letters wide and wrap */
+	width: auto;
+	max-width: none;
+	min-width: 4ch;
+	height: auto;
 	min-height: 0;
+	max-height: none;
+	white-space: pre;
+	overflow-wrap: normal;
+	overflow: hidden;
 	margin: 0;
 	padding: 0 2px;
 	border: 1px dashed currentColor;

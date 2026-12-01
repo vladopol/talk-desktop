@@ -102,10 +102,8 @@ function createOverlay(bounds: Rectangle) {
 		},
 	})
 	window.removeMenu()
-	// The viewers get the strokes in the video already: kept out of the capture where the OS
-	// allows it, as the border of the screenshare indicator. Where it does not (macOS with
-	// ScreenCaptureKit), the captured window paints the same strokes on the same pixels.
-	window.setContentProtection(true)
+	// Kept out of the capture from the start, see applyCaptureExclusion
+	window.setContentProtection(!ownDrawing)
 	window.setIgnoreMouseEvents(true)
 	window.setAlwaysOnTop(true, 'screen-saver')
 	window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -129,7 +127,7 @@ function createOverlay(bounds: Rectangle) {
 	// Shown before taking the display affinity, the same way as the border
 	window.once('ready-to-show', () => {
 		window.showInactive()
-		excludeFromCaptureOnWindows(window)
+		applyCaptureExclusion()
 		if (isLinux) {
 			// An X11 window manager may take "above" only from a window it shows already
 			window.setAlwaysOnTop(true, 'screen-saver')
@@ -176,6 +174,24 @@ function poll() {
 		overlay.setBounds(bounds)
 	}
 	updateVisibility()
+}
+
+/**
+ * The viewers get the strokes in the video already: the window is kept out of the capture where
+ * the OS allows it, as the border of the screenshare indicator. While the presenter draws it is
+ * in the capture, toolbar and all, as on Linux, where it cannot be kept out: the viewers see
+ * the toolbar where the presenter does. Its strokes are then on the same pixels as the painted
+ * ones (the highlighter comes out darker).
+ */
+function applyCaptureExclusion() {
+	if (!overlay || overlay.isDestroyed()) {
+		return
+	}
+	overlay.setContentProtection(!ownDrawing)
+	if (!ownDrawing) {
+		// Takes the mouse away, applyPointer gives it back as needed
+		excludeFromCaptureOnWindows(overlay)
+	}
 }
 
 /**
@@ -240,6 +256,7 @@ function setOwnDrawing(sessionId: string | null) {
 		pointerTimer = setInterval(pollPointer, POINTER_POLL)
 	}
 	sendToOverlay('draw', !!sessionId, sessionId)
+	applyCaptureExclusion()
 	applyPointer()
 	if (owner && !owner.isDestroyed()) {
 		owner.send('annotations:ownDrawing', !!sessionId)

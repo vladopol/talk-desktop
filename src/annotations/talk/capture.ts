@@ -72,6 +72,11 @@ class Compositor {
 	private overlay: OffscreenCanvas | null = null
 	private overlayCtx: OffscreenCanvasRenderingContext2D | null = null
 	private overlayDirty = true
+	/**
+	 * Whether the strokes were painted while something faded: the end of the fade, a name gone,
+	 * has to be painted once more, or the last frame keeps the name until the next change
+	 */
+	private overlayAnimated = false
 	/** The last frame of the screen, kept to repaint the strokes while the screen stands still */
 	private last: VideoFrame | null = null
 	/** Whether the last frame sent had strokes on it: a cleared scene has to be sent once more */
@@ -172,8 +177,12 @@ class Compositor {
 			return
 		}
 		this.lastRepaint = performance.now()
-		// The encoder is behind: skip the frame instead of queuing them up
+		// The encoder is behind: skip the frame instead of queuing them up, but come back while
+		// something fades, or the fade stops halfway
 		if (this.writer.desiredSize !== null && this.writer.desiredSize <= 0) {
+			if (this.overlayAnimated || this.scene.isAnimated(performance.now())) {
+				this.scheduleRepaint()
+			}
 			return
 		}
 		const now = performance.now()
@@ -197,12 +206,14 @@ class Compositor {
 				this.overlayCtx = this.overlay.getContext('2d')
 				this.overlayDirty = true
 			}
-			// A fading laser changes with every frame
-			if (this.overlayDirty || this.scene.isAnimated(performance.now())) {
+			// A fading laser or name changes with every frame, and once more when gone
+			const animated = this.scene.isAnimated(now)
+			if (this.overlayDirty || animated || this.overlayAnimated) {
 				this.overlayCtx!.clearRect(0, 0, width, height)
 				paintScene(this.overlayCtx!, this.scene, width, height, now)
 				this.overlayDirty = false
 			}
+			this.overlayAnimated = animated
 			const ctx = this.ctx!
 			ctx.drawImage(frame, 0, 0, width, height)
 			ctx.drawImage(this.overlay!, 0, 0)
