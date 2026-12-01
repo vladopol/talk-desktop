@@ -12,7 +12,7 @@
 import type { Scene } from '../scene.ts'
 
 import { LIMITS } from '../protocol.ts'
-import { paintScene } from '../scene.ts'
+import { LayeredPainter } from '../scene.ts'
 
 /* Chromium's breakout box, not in the DOM typings */
 declare class MediaStreamTrackProcessor {
@@ -66,17 +66,21 @@ class Compositor {
 	private canvas: OffscreenCanvas | null = null
 	private ctx: OffscreenCanvasRenderingContext2D | null = null
 	/**
-	 * The strokes alone, painted again only when they change: a few hundred long strokes take
-	 * longer to paint than a frame lasts at 4K
+	 * The finished strokes are kept painted, and painted again only when they change: a few
+	 * hundred long strokes take longer to paint than a frame lasts at 4K. A laser, a stroke being
+	 * drawn and the names go on top with every frame.
 	 */
-	private overlay: OffscreenCanvas | null = null
-	private overlayCtx: OffscreenCanvasRenderingContext2D | null = null
-	private overlayDirty = true
+	private readonly painter = new LayeredPainter()
 	/**
 	 * Whether the strokes were painted while something faded: the end of the fade, a name gone,
 	 * has to be painted once more, or the last frame keeps the name until the next change
 	 */
 	private overlayAnimated = false
+	/**
+	 * Whether a change of the strokes is not in a frame sent yet: the encoder was busy. Sent as
+	 * soon as it takes frames again, or a cleared scene would wait for the screen to change.
+	 */
+	private missed = false
 	/** The last frame of the screen, kept to repaint the strokes while the screen stands still */
 	private last: VideoFrame | null = null
 	/** Whether the last frame sent had strokes on it: a cleared scene has to be sent once more */
@@ -177,18 +181,17 @@ class Compositor {
 			return
 		}
 		this.lastRepaint = performance.now()
-		// The encoder is behind: skip the frame instead of queuing them up, but come back while
-		// something fades, or the fade stops halfway
+		// The encoder is behind: skip the frame instead of queuing them up, but come back: with a
+		// change not sent yet, or while something fades, or the fade stops halfway
 		if (this.writer.desiredSize !== null && this.writer.desiredSize <= 0) {
-			if (this.overlayAnimated || this.scene.isAnimated(performance.now())) {
-				this.scheduleRepaint()
+			if (this.missed || this.overlayAnimated || this.scene.isAnimated(performance.now())) {
+				this.scheduleRepaint(true)
 			}
 			return
 		}
+		this.missed = false
 		const now = performance.now()
-		if (this.scene.expire(now)) {
-			this.overlayDirty = true
-		}
+		this.scene.expire(now)
 		const hasStrokes = this.scene.size > 0
 		const painted = hasStrokes || this.alwaysPainted
 
@@ -202,55 +205,68 @@ class Compositor {
 			if (!this.canvas || this.canvas.width !== width || this.canvas.height !== height) {
 				this.canvas = new OffscreenCanvas(width, height)
 				this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true })
-				this.overlay = new OffscreenCanvas(width, height)
-				this.overlayCtx = this.overlay.getContext('2d')
-				this.overlayDirty = true
 			}
-			// A fading laser or name changes with every frame, and once more when gone
-			const animated = this.scene.isAnimated(now)
-			if (this.overlayDirty || animated || this.overlayAnimated) {
-				this.overlayCtx!.clearRect(0, 0, width, height)
-				paintScene(this.overlayCtx!, this.scene, width, height, now)
-				this.overlayDirty = false
-			}
-			this.overlayAnimated = animated
 			const ctx = this.ctx!
 			ctx.drawImage(frame, 0, 0, width, height)
-			ctx.drawImage(this.overlay!, 0, 0)
+			if (hasStrokes) {
+				this.painter.paint(ctx, this.scene, width, height, now)
+			}
+			// A fading laser or name changes with every frame, and once more when gone
+			this.overlayAnimated = this.scene.isAnimated(now)
 			output = new VideoFrame(this.canvas, { timestamp: this.nextTimestamp() })
+		}
+		if (!hasStrokes) {
+			// Nothing kept for a scene with no strokes: a 4K canvas is some 32 MiB
+			this.painter.release()
+			this.overlayAnimated = false
 		}
 		this.painted = hasStrokes
 		const timestamp = output.timestamp
 		this.writer.write(output).catch(() => output.close())
 		this.onFrame(timestamp, painted)
 
-		if (this.scene.isAnimated(performance.now())) {
-			this.scheduleRepaint()
+		const next = this.scene.nextChange(performance.now())
+		if (next !== null) {
+			this.scheduleRepaint(false, next)
 		}
 	}
 
 	/**
 	 * The strokes changed: send the screen again with them, at most MAX_REPAINT_FPS times a
-	 * second. While the screen itself changes its frames carry the strokes anyway.
+	 * second, the changes in between together. While the screen itself changes its frames carry
+	 * the strokes anyway.
 	 */
 	invalidate() {
-		this.overlayDirty = true
-		this.scheduleRepaint()
+		this.missed = true
+		this.scheduleRepaint(true)
 	}
 
 	/**
 	 * Send the screen again soon
+	 *
+	 * @param soon - Not later than the fastest repaint allows, whatever is planned
+	 * @param after - Not before this many ms: a name held still waits until it fades
 	 */
-	private scheduleRepaint() {
-		if (this.repaintTimer !== null || this.stopped || (!this.painted && this.scene.size === 0)) {
+	private scheduleRepaint(soon = false, after = 0) {
+		if (this.stopped || (!this.painted && this.scene.size === 0 && !this.missed)) {
 			return
 		}
-		const wait = Math.max(0, 1000 / MAX_REPAINT_FPS - (performance.now() - this.lastRepaint))
+		const at = performance.now() + Math.max(after, 1000 / MAX_REPAINT_FPS - (performance.now() - this.lastRepaint), 0)
+		if (this.repaintTimer !== null) {
+			if (!soon || this.repaintAt <= at) {
+				return
+			}
+			window.clearTimeout(this.repaintTimer)
+		}
+		this.repaintAt = at
 		this.repaintTimer = window.setTimeout(() => {
 			this.repaintTimer = null
 			this.send()
-		}, wait)
+		}, Math.max(at - performance.now(), 0))
 	}
+
+	/** performance.now() the planned repaint is due */
+	private repaintAt = 0
 
 	private stop() {
 		if (this.stopped) {

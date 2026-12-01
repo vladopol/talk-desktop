@@ -143,7 +143,7 @@ function attach(options: AttachOptions) {
 	const viewer = new Viewer(channel, peers)
 	const call = { inCall: !!signaling.currentCallToken }
 
-	const sendHello = (to: string, re = false) => channel.send(to, { op: 'hello', host: capture.sharing, ...(re ? { re } : {}) })
+	const sendHello = (to: string, re = false) => channel.send(to, { op: 'hello', host: capture.sharing, b: true, ...(re ? { re } : {}) })
 	const helloEveryone = () => {
 		if (!call.inCall) {
 			return
@@ -179,7 +179,7 @@ function attach(options: AttachOptions) {
 		if (message.op !== 'hello' || !call.inCall || !callParticipantCollection.get(from)) {
 			return
 		}
-		peers.set(from, { host: message.host })
+		peers.set(from, { host: message.host, batch: !!message.b })
 		if (!message.host) {
 			viewer.presenterGone(from)
 		}

@@ -11,20 +11,28 @@
 import type { AnStroke } from '../protocol.ts'
 import type { SceneChange } from '../scene.ts'
 
-import { applyChange, paintScene, Scene } from '../scene.ts'
+import { applyChange, LayeredPainter, Scene } from '../scene.ts'
 
 const scene = new Scene()
 const canvas = document.getElementById('strokes') as HTMLCanvasElement
 const ctx = canvas.getContext('2d')!
+/** The finished strokes kept painted: a laser fades over them without painting them all again */
+const painter = new LayeredPainter()
 let frameRequest: number | null = null
+/** A paint later: a name held still next to a stroke fades only after a while */
+let delayedPaint: number | null = null
 
 /**
- * Paint the strokes, again on every frame while a laser fades
+ * Paint the strokes, again on every frame while a laser or a name fades
  */
 function paint() {
 	if (frameRequest !== null) {
 		cancelAnimationFrame(frameRequest)
 		frameRequest = null
+	}
+	if (delayedPaint !== null) {
+		window.clearTimeout(delayedPaint)
+		delayedPaint = null
 	}
 	const ratio = window.devicePixelRatio || 1
 	const width = Math.round(window.innerWidth * ratio)
@@ -36,9 +44,16 @@ function paint() {
 	const now = performance.now()
 	scene.expire(now)
 	ctx.clearRect(0, 0, width, height)
-	paintScene(ctx, scene, width, height, now)
-	if (scene.isAnimated(now)) {
+	if (scene.size) {
+		painter.paint(ctx, scene, width, height, now)
+	} else {
+		painter.release()
+	}
+	const next = scene.nextChange(now)
+	if (next === 0) {
 		requestPaint()
+	} else if (next !== null) {
+		delayedPaint = window.setTimeout(paint, next)
 	}
 }
 

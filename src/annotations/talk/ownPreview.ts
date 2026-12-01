@@ -18,6 +18,12 @@ import { createApp, shallowRef, watch } from 'vue'
 import AnnotationLayer from './AnnotationLayer.vue'
 import { Viewer } from './viewer.ts'
 
+/**
+ * The ids of the presenter's strokes, kept while the panel is closed and opened again: a new
+ * stroke must never take the id of an earlier one. The Host tells the next one too, see AnScene.
+ */
+const ids = { next: 1 }
+
 type Local = {
 	/** The Host takes a message from the presenter's drawing */
 	toHost: (message: AnMessage) => void
@@ -50,7 +56,9 @@ class LocalChannel implements AnChannel {
 	}
 
 	send(_to: string, payload: AnPayload) {
-		this.local.toHost(payload as AnMessage)
+		// A copy, as the signaling or IPC would make: the Host keeps the strokes it gets, and the
+		// drawing goes on changing its own
+		this.local.toHost(structuredClone(payload) as AnMessage)
 		return true
 	}
 
@@ -88,7 +96,7 @@ export function openOwnPreview(track: MediaStreamTrack, sessionId: string, local
 	const mount = stage.appendChild(document.createElement('div'))
 
 	const channel = new LocalChannel(sessionId, local)
-	const viewer = new Viewer(channel, new Map([[sessionId, { host: true }]]))
+	const viewer = new Viewer(channel, new Map([[sessionId, { host: true, batch: true }]]), ids)
 	const stopNames = watch(viewer.scene, (scene) => {
 		for (const [author, name] of names) {
 			scene.names.set(author, name)

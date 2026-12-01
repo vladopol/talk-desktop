@@ -23,6 +23,12 @@ import '../../shared/assets/styles.css'
 let pageReady: Promise<void> | null = null
 
 /**
+ * The ids of the presenter's strokes, kept while the panel is closed and opened again: a new
+ * stroke must never take the id of an earlier one. The Host tells the next one too, see AnScene.
+ */
+const ids = { next: 1 }
+
+/**
  * The Host of the own screen share, over IPC
  */
 class LocalChannel implements AnChannel {
@@ -72,7 +78,7 @@ export async function startOwnDrawing(sessionId: string, names: Map<string, stri
 	await pageReady
 
 	const channel = new LocalChannel(sessionId)
-	const viewer = new Viewer(channel, new Map([[sessionId, { host: true }]]))
+	const viewer = new Viewer(channel, new Map([[sessionId, { host: true, batch: true }]]), ids)
 	// The names next to the strokes, as on the screen without the drawing
 	const stopNames = watch(viewer.scene, (scene) => {
 		for (const [author, name] of names) {

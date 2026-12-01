@@ -13,7 +13,7 @@ import { t } from '@nextcloud/l10n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AnnotationToolbar from './AnnotationToolbar.vue'
 import { LIMITS, PATH_TOOLS, TOOLS } from '../protocol.ts'
-import { paintScene, paintStroke, strokeBounds, strokeKey } from '../scene.ts'
+import { LayeredPainter, paintStroke, strokeBounds, strokeKey, TEXT_LINE_HEIGHT } from '../scene.ts'
 import { ECHO_LIMIT, echoPart, FALLBACK_DELAY, isNewerThanVideo, sameStroke, ShapeCovers, shownIndex } from './echo.ts'
 import { COLORS, DEFAULT_COLORS, hasColor, LASER_COLOR, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES } from './tools.ts'
 import { VideoSync } from './videoSync.ts'
@@ -193,6 +193,12 @@ function toFrame(event: { clientX: number, clientY: number }, frame = frameRect(
 }
 
 const isPainting = ref(false)
+/** The pointer that draws, erases or drags: another one (a second finger, a pen) is ignored meanwhile */
+let activePointer: number | null = null
+/** The tool the pointer started with */
+let gestureTool: ToolbarTool = 'pen'
+/** Where the eraser was at the last pointer event */
+let lastErasePoint: { x: number, y: number } | null = null
 /** The stroke picked with the move tool, shown with a frame around it */
 const selected = ref<[string, number] | null>(null)
 /** The picked stroke as the toolbar shows it: its tool, colour and thickness */
@@ -231,11 +237,13 @@ function onRestyle(style: { color?: string, size?: number }) {
 /** Where the pointer was at the last step of a move */
 let lastMovePoint = { x: 0, y: 0 }
 watch(tool, () => {
+	// What the pointer was doing with the tool before is finished as it is
+	finishGesture()
 	selected.value = null
 	requestPaint()
 })
-/** The text being typed, where it goes */
-const textInput = ref<{ x: number, y: number, left: number, top: number, value: string } | null>(null)
+/** The text being typed, where it goes in the frame, 0…1 */
+const textInput = ref<{ x: number, y: number, value: string } | null>(null)
 const textArea = ref<HTMLTextAreaElement | null>(null)
 
 /**
@@ -257,7 +265,7 @@ function widthsFor(drawTool: AnTool) {
  * @param event - pointerdown on the surface
  */
 function onPointerDown(event: PointerEvent) {
-	if (event.button !== 0) {
+	if (event.button !== 0 || activePointer !== null) {
 		return
 	}
 	event.preventDefault()
@@ -274,6 +282,7 @@ function onPointerDown(event: PointerEvent) {
 			return
 		case 'eraser':
 			isPainting.value = true
+			lastErasePoint = null
 			eraseAt(point)
 			break
 		case 'move': {
@@ -291,8 +300,7 @@ function onPointerDown(event: PointerEvent) {
 			break
 		}
 		case 'text': {
-			const rootRect = root.value!.getBoundingClientRect()
-			textInput.value = { x: point.x, y: point.y, left: event.clientX - rootRect.left, top: event.clientY - rootRect.top, value: '' }
+			textInput.value = { x: point.x, y: point.y, value: '' }
 			nextTick(() => textArea.value?.focus())
 			return
 		}
@@ -306,6 +314,11 @@ function onPointerDown(event: PointerEvent) {
 			}
 		}
 	}
+	if (!isPainting.value) {
+		return
+	}
+	activePointer = event.pointerId
+	gestureTool = tool.value
 	const surface = event.currentTarget as HTMLElement
 	surface.setPointerCapture(event.pointerId)
 }
@@ -319,50 +332,92 @@ function onPointerDown(event: PointerEvent) {
  * @param point.frame.height - In pixels
  */
 function eraseAt(point: { x: number, y: number, frame: { width: number, height: number } }) {
-	// Some 8 pixels around the pointer, however big the video is shown
-	props.viewer.eraseAt(point.x, point.y, point.frame.width / point.frame.height, 8 / point.frame.height)
+	// Some 8 pixels around the pointer, however big the video is shown, and all the way from
+	// where it was: a fast stroke of the eraser skips no thin line
+	props.viewer.eraseAt(point.x, point.y, point.frame.width / point.frame.height, 8 / point.frame.height, lastErasePoint ?? undefined)
+	lastErasePoint = { x: point.x, y: point.y }
 }
 
 /**
  * @param event - pointermove on the surface
  */
 function onPointerMove(event: PointerEvent) {
-	if (!isPainting.value) {
+	if (!isPainting.value || event.pointerId !== activePointer) {
 		return
 	}
 	// The points the browser merged into this event, for a smooth line on a slow frame. The frame
 	// is measured once: a layout read for each of them may lay the whole page out again.
-	const events = event.getCoalescedEvents?.() ?? [event]
+	const events = event.getCoalescedEvents?.() ?? []
+	follow(events.length ? events : [event])
+}
+
+/**
+ * Follow the pointer of the gesture
+ *
+ * @param events - Where it went, oldest first
+ */
+function follow(events: { clientX: number, clientY: number }[]) {
 	const frame = frameRect()
-	for (const item of events.length ? events : [event]) {
-		const point = toFrame(item, frame)
-		if (!point) {
-			continue
-		}
-		if (tool.value === 'eraser') {
+	const points = events.map((item) => toFrame(item, frame)).filter((point) => point !== null)
+	if (gestureTool === 'eraser') {
+		for (const point of points) {
 			if (point.inside) {
 				eraseAt(point)
+			} else {
+				lastErasePoint = null
 			}
-		} else if (tool.value === 'move') {
-			props.viewer.moveBy(point.x - lastMovePoint.x, point.y - lastMovePoint.y)
-			lastMovePoint = { x: point.x, y: point.y }
-		} else {
-			props.viewer.move(point.x, point.y)
 		}
+	} else if (gestureTool === 'move') {
+		const last = points[points.length - 1]
+		if (last) {
+			props.viewer.moveBy(last.x - lastMovePoint.x, last.y - lastMovePoint.y)
+			lastMovePoint = { x: last.x, y: last.y }
+		}
+	} else {
+		// All at once: the stroke is copied and painted once per event, not per point
+		props.viewer.moveThrough(points)
 	}
 }
 
 /**
- * The pointer is released or lost
+ * The pointer is released: where it is released counts too
+ *
+ * @param event - pointerup on the surface
  */
-function onPointerUp() {
+function onPointerUp(event: PointerEvent) {
+	if (event.pointerId !== activePointer) {
+		return
+	}
+	if (isPainting.value) {
+		follow([event])
+	}
+	finishGesture()
+}
+
+/**
+ * The pointer is cancelled or its capture lost: the system took it, or the surface went
+ *
+ * @param event - pointercancel or lostpointercapture
+ */
+function onPointerLost(event: PointerEvent) {
+	if (event.pointerId === activePointer) {
+		finishGesture()
+	}
+}
+
+/**
+ * Finish what the pointer does, as it is now: the stroke is kept, the dragged one stays where it is
+ */
+function finishGesture() {
 	if (!isPainting.value) {
 		return
 	}
 	isPainting.value = false
-	if (tool.value === 'move') {
+	activePointer = null
+	lastErasePoint = null
+	if (gestureTool === 'move') {
 		props.viewer.endMove()
-	} else if (tool.value !== 'eraser') {
+	} else if (gestureTool !== 'eraser') {
 		props.viewer.end()
 	}
 }
@@ -383,6 +438,10 @@ function commitText() {
  */
 function onTextKeyDown(event: KeyboardEvent) {
 	event.stopPropagation()
+	// Keys of an input method composing a word are its own
+	if (event.isComposing || event.keyCode === 229) {
+		return
+	}
 	if (event.key === 'Escape') {
 		textInput.value = null
 	} else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
@@ -392,12 +451,41 @@ function onTextKeyDown(event: KeyboardEvent) {
 	}
 }
 
+/** Grows when the layer or the video changes size: what is placed by the frame is placed again */
+const layoutTick = ref(0)
+
+/** The border and the side padding of the text field, px: the text in it starts this far in */
+const TEXT_BORDER = 1
+const TEXT_PADDING = 2
+
+/**
+ * The text field where the text goes in the frame, its letters where the video will show them:
+ * same size and line spacing, kept where it is in the frame when the window is resized, and no
+ * wider or taller than the frame leaves
+ */
 const textStyle = computed(() => {
+	void layoutTick.value
+	const input = textInput.value
 	const frame = frameRect()
-	const fontSize = frame ? widthFor('text') / 1000 * frame.height : 16
-	return textInput.value
-		? { left: `${textInput.value.left}px`, top: `${textInput.value.top}px`, color: colorFor('text'), fontSize: `${fontSize}px` }
-		: {}
+	const rootRect = root.value?.getBoundingClientRect()
+	if (!input || !frame || !rootRect) {
+		return {}
+	}
+	const fontSize = Math.max(widthFor('text') / 1000 * frame.height, 6)
+	// The video paints the first line from the top of its letters; the field puts half of the
+	// spacing between lines above it
+	const halfLeading = (TEXT_LINE_HEIGHT - 1) / 2 * fontSize
+	const left = frame.left - rootRect.left + input.x * frame.width - TEXT_BORDER - TEXT_PADDING
+	const top = frame.top - rootRect.top + input.y * frame.height - TEXT_BORDER - halfLeading
+	return {
+		left: `${left}px`,
+		top: `${top}px`,
+		maxWidth: `${Math.max(frame.left - rootRect.left + frame.width - left, 4 * fontSize)}px`,
+		maxHeight: `${Math.max(frame.top - rootRect.top + frame.height - top, fontSize * TEXT_LINE_HEIGHT)}px`,
+		color: colorFor('text'),
+		fontSize: `${fontSize}px`,
+		lineHeight: String(TEXT_LINE_HEIGHT),
+	}
 })
 
 /**
@@ -427,6 +515,7 @@ function onKeyDown(event: KeyboardEvent) {
 		selected.value = null
 		requestPaint()
 	} else if (event.key === 'Escape' && tool.value !== 'cursor') {
+		// A stroke dragged or drawn stays as it is now, see finishGesture
 		event.preventDefault()
 		tool.value = 'cursor'
 	}
@@ -437,6 +526,22 @@ function onKeyDown(event: KeyboardEvent) {
  * echo.ts. How long the video takes is measured while drawing.
  */
 let frameRequest: number | null = null
+/** A paint later: a name held still next to a stroke fades only after a while */
+let delayedPaint: number | null = null
+/** All the strokes over the presenter's own screen, the finished ones kept painted */
+const painter = new LayeredPainter()
+
+watch(drawing, (value) => {
+	if (!value) {
+		// The Viewer finished what was drawn or dragged; nothing of it is left here
+		isPainting.value = false
+		activePointer = null
+		lastErasePoint = null
+		textInput.value = null
+		selected.value = null
+		painter.release()
+	}
+})
 
 /**
  * Paint the part of the own strokes the video does not show yet
@@ -462,7 +567,9 @@ function paintEcho() {
 		return
 	}
 	const now = performance.now()
-	let pending: boolean
+	// Lasers gone: here too, or they fill the own copy up to the limit and new ones show no more
+	props.viewer.expire(now)
+	let next: number | null
 	ctx.save()
 	ctx.scale(ratio, ratio)
 	ctx.translate(frame.left - rootRect.left, frame.top - rootRect.top)
@@ -472,12 +579,11 @@ function paintEcho() {
 	if (paintsAll) {
 		// The presenter's own drawing: everything is painted here
 		const scene = props.viewer.scene.value
-		scene.expire(now)
 		scene.numbers = props.viewer.view.numbers
-		paintScene(ctx, scene, frame.width, frame.height, now)
-		pending = scene.isAnimated(now)
+		painter.paint(ctx, scene, frame.width, frame.height, now, ratio)
+		next = scene.nextChange(now)
 	} else {
-		pending = paintOwn(ctx, frame, now)
+		next = paintOwn(ctx, frame, now) ? 0 : null
 	}
 	// A frame around the stroke picked with the move tool: here only, never in the video
 	const picked = selected.value && props.viewer.scene.value.get(...selected.value)
@@ -494,9 +600,14 @@ function paintEcho() {
 		ctx.restore()
 	}
 	ctx.restore()
-	// Keep painting until the video shows all of the own strokes
-	if (pending) {
+	// Keep painting until the video shows all of the own strokes, or until nothing fades
+	if (next === 0) {
 		requestPaint()
+	} else if (next !== null && delayedPaint === null) {
+		delayedPaint = window.setTimeout(() => {
+			delayedPaint = null
+			requestPaint()
+		}, next)
 	}
 }
 
@@ -563,8 +674,8 @@ function paintOwn(ctx: CanvasRenderingContext2D, frame: { width: number, height:
 		} else {
 			const version = shown !== null && shown >= 0 ? versions[shown]! : null
 			if (PATH_TOOLS.has(entry.stroke.k)) {
-				const all = !!version?.done && version.stroke.p.length >= entry.stroke.p.length
-				part = all ? null : echoPart(entry, time, version ? version.stroke.p.length / 2 : 0)
+				const all = !!version?.done && version.len >= entry.stroke.p.length
+				part = all ? null : echoPart(entry, time, version ? version.len / 2 : 0)
 			} else {
 				part = version?.done && sameStroke(version.stroke, entry.stroke) ? null : entry
 			}
@@ -579,11 +690,10 @@ function paintOwn(ctx: CanvasRenderingContext2D, frame: { width: number, height:
 			}
 			paintStroke(ctx, part, width, height, now)
 			pending = true
-		} else {
+		} else if (entry.done) {
+			// The video shows it all: nothing of it is kept, whether the frames are matched or not
 			shapeCovers?.drop(key)
-			if (shownN !== null) {
-				props.viewer.sent.delete(key)
-			}
+			props.viewer.sent.delete(key)
 		}
 	}
 	return pending
@@ -702,6 +812,7 @@ function onDragStart(event: PointerEvent) {
 }
 
 const resizeObserver = new ResizeObserver(() => {
+	layoutTick.value++
 	placeToolbar()
 	requestPaint()
 })
@@ -741,6 +852,9 @@ onBeforeUnmount(() => {
 	if (frameRequest !== null) {
 		cancelAnimationFrame(frameRequest)
 	}
+	if (delayedPaint !== null) {
+		window.clearTimeout(delayedPaint)
+	}
 	if (props.viewer.view.presenter === props.presenter) {
 		props.viewer.setPresenter(null)
 	}
@@ -760,7 +874,8 @@ const cursorClass = computed(() => `annotation-layer__surface--${tool.value}`)
 			@pointerdown="onPointerDown"
 			@pointermove="onPointerMove"
 			@pointerup="onPointerUp"
-			@lostpointercapture="onPointerUp"
+			@pointercancel="onPointerLost"
+			@lostpointercapture="onPointerLost"
 			@contextmenu.prevent
 			@dblclick.stop
 			@wheel.stop.prevent />
@@ -859,13 +974,13 @@ const cursorClass = computed(() => `annotation-layer__surface--${tool.value}`)
 	overflow-wrap: normal;
 	overflow: hidden;
 	margin: 0;
+	/* As TEXT_PADDING and TEXT_BORDER */
 	padding: 0 2px;
 	border: 1px dashed currentColor;
 	border-radius: 0;
 	background: rgba(0, 0, 0, 0.15);
 	font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
 	font-weight: 600;
-	line-height: 1.25;
 	field-sizing: content;
 	resize: none;
 	pointer-events: auto;

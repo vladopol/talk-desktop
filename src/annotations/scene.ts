@@ -53,6 +53,14 @@ const lastTime = (entry: SceneEntry) => entry.times?.[entry.times.length - 1] ??
 export const strokeKey = (author: string, id: number) => `${author}:${id}`
 
 /**
+ * Whether a stroke changes no more by itself: it can be painted once and kept, see
+ * LayeredPainter. Strokes being drawn, lasers and names are painted again with every frame.
+ *
+ * @param entry - The stroke
+ */
+const isStatic = (entry: SceneEntry) => entry.done && entry.stroke.k !== 'laser'
+
+/**
  * Strokes in the order they were started
  */
 export class Scene {
@@ -61,6 +69,17 @@ export class Scene {
 	readonly names = new Map<string, string>()
 	/** Whether each stroke shows its number, in the order they were drawn */
 	numbers = false
+	/** Grows with every change of the finished strokes, see isStatic: their painting is kept until then */
+	staticVersion = 0
+
+	/**
+	 * @param entries - Strokes changed, before or after the change
+	 */
+	private touched(...entries: (SceneEntry | undefined)[]) {
+		if (entries.some((entry) => entry && isStatic(entry))) {
+			this.staticVersion++
+		}
+	}
 
 	get size() {
 		return this.entries.size
@@ -89,14 +108,17 @@ export class Scene {
 		const now = performance.now()
 		const entry: SceneEntry = { author, stroke, done, changedAt: now }
 		if (PATH_TOOLS.has(stroke.k)) {
-			// The drawer's own copy grows by replacing the stroke: only the new points are new
+			// The drawer's own copy grows by replacing the stroke: only the new points are new. Its
+			// last point may have been replaced by a farther one on a straight stretch.
 			const old = existing?.stroke.k === stroke.k ? existing : null
-			const grows = !!old?.times && stroke.p.length >= old.stroke.p.length && old.stroke.p.every((value, i) => stroke.p[i] === value)
+			const kept = old ? old.stroke.p.length - 2 : 0
+			const grows = !!old?.times && stroke.p.length >= old.stroke.p.length && old.stroke.p.every((value, i) => i >= kept || stroke.p[i] === value)
 			entry.times = grows
 				? spreadTimes(old!.times!, (stroke.p.length - old!.stroke.p.length) / 2, now)
 				: spreadTimes([], stroke.p.length / 2, now)
 		}
 		this.entries.set(key, entry)
+		this.touched(existing, entry)
 		return true
 	}
 
@@ -120,7 +142,47 @@ export class Scene {
 			entry.times = spreadTimes(entry.times, points.length / 2, entry.changedAt)
 		}
 		entry.done ||= done
+		this.touched(entry)
 		return true
+	}
+
+	/**
+	 * The drawer's own path being drawn grew where it is: points were pushed to its points, or
+	 * its last point moved further along a straight stretch
+	 *
+	 * @param author - Session id
+	 * @param id - Stroke id
+	 * @param added - How many points were pushed
+	 */
+	grew(author: string, id: number, added: number) {
+		const entry = this.get(author, id)
+		if (!entry) {
+			return
+		}
+		entry.changedAt = performance.now()
+		if (entry.times && added > 0) {
+			entry.times = spreadTimes(entry.times, added, entry.changedAt)
+		}
+	}
+
+	/**
+	 * Mark the strokes an author is drawing as finished: the author stopped drawing or left, and
+	 * their name must not stay next to them
+	 *
+	 * @param author - Session id
+	 * @return The strokes finished
+	 */
+	finish(author: string): SceneEntry[] {
+		const finished: SceneEntry[] = []
+		for (const entry of this.entries.values()) {
+			if (entry.author === author && !entry.done) {
+				entry.done = true
+				entry.changedAt = performance.now()
+				finished.push(entry)
+			}
+		}
+		this.touched(...finished)
+		return finished
 	}
 
 	/**
@@ -154,6 +216,7 @@ export class Scene {
 		if (moveX || moveY) {
 			entry.stroke = { ...entry.stroke, p: p.map((value, i) => value + (i % 2 ? moveY : moveX)) }
 			entry.changedAt = performance.now()
+			this.touched(entry)
 		}
 		return { dx: moveX, dy: moveY }
 	}
@@ -176,11 +239,14 @@ export class Scene {
 		const before = { c: entry.stroke.c, w: entry.stroke.w }
 		entry.stroke = { ...entry.stroke, ...(style.c ? { c: style.c } : {}), ...(style.w ? { w: style.w } : {}) }
 		entry.changedAt = performance.now()
+		this.touched(entry)
 		return before
 	}
 
 	delete(author: string, id: number) {
-		return this.entries.delete(strokeKey(author, id))
+		const key = strokeKey(author, id)
+		this.touched(this.entries.get(key))
+		return this.entries.delete(key)
 	}
 
 	/**
@@ -191,11 +257,13 @@ export class Scene {
 		if (author === undefined) {
 			const had = this.entries.size > 0
 			this.entries.clear()
+			this.staticVersion++
 			return had
 		}
 		let removed = false
 		for (const [key, entry] of this.entries) {
 			if (entry.author === author) {
+				this.touched(entry)
 				this.entries.delete(key)
 				removed = true
 			}
@@ -214,7 +282,8 @@ export class Scene {
 	}
 
 	/**
-	 * Drop the laser lines that have faded out to their last point
+	 * Drop the laser lines that have faded out to their last point, and those that got no
+	 * points for long without being finished: the message finishing them was lost
 	 *
 	 * @param now - performance.now()
 	 * @return Whether anything was dropped
@@ -222,7 +291,7 @@ export class Scene {
 	expire(now: number) {
 		let removed = false
 		for (const [key, entry] of this.entries) {
-			if (entry.stroke.k === 'laser' && entry.done && now - lastTime(entry) > LIMITS.LASER_TRAIL) {
+			if (entry.stroke.k === 'laser' && now - lastTime(entry) > (entry.done ? LIMITS.LASER_TRAIL : LIMITS.LASER_STALL)) {
 				this.entries.delete(key)
 				removed = true
 			}
@@ -231,17 +300,39 @@ export class Scene {
 	}
 
 	/**
+	 * When the painting changes next by itself: a laser fades with every frame, a name stays and
+	 * then fades
+	 *
+	 * @param now - performance.now()
+	 * @return In how many ms (0: with the next frame), or null when it stays as it is
+	 */
+	nextChange(now: number): number | null {
+		let next: number | null = null
+		for (const entry of this.entries.values()) {
+			let wait: number | null = null
+			if (entry.stroke.k === 'laser') {
+				wait = 0
+			} else if (this.names.has(entry.author) && entry.done) {
+				const fadeAt = entry.changedAt + LIMITS.LABEL_HOLD
+				wait = now < fadeAt ? fadeAt - now : now < fadeAt + LIMITS.LABEL_FADE ? 0 : null
+			}
+			if (wait !== null && (next === null || wait < next)) {
+				next = wait
+				if (wait === 0) {
+					return 0
+				}
+			}
+		}
+		return next
+	}
+
+	/**
 	 * Whether something on it still changes by itself: a laser fading, a name fading
 	 *
 	 * @param now - performance.now()
 	 */
 	isAnimated(now: number) {
-		for (const entry of this.entries.values()) {
-			if (entry.stroke.k === 'laser' || labelAlpha(this, entry, now) > 0) {
-				return true
-			}
-		}
-		return false
+		return this.nextChange(now) !== null
 	}
 
 	/**
@@ -255,12 +346,94 @@ export class Scene {
 	hitTest(x: number, y: number, aspect: number, tolerance: number): SceneEntry[] {
 		const hits: SceneEntry[] = []
 		for (const entry of this.entries.values()) {
-			if (entry.stroke.k !== 'laser' && hitsStroke(entry.stroke, x, y, aspect, tolerance)) {
+			if (entry.stroke.k !== 'laser' && nearBounds(entry.stroke, x, y, aspect, tolerance) && hitsStroke(entry.stroke, x, y, aspect, tolerance)) {
 				hits.unshift(entry)
 			}
 		}
 		return hits
 	}
+
+	/**
+	 * The topmost stroke anywhere along a segment the pointer went: a fast eraser skips no thin
+	 * line between two pointer events
+	 *
+	 * @param from - The previous position, 0…1
+	 * @param from.x - 0…1
+	 * @param from.y - 0…1
+	 * @param x - The position now, 0…1
+	 * @param y - 0…1
+	 * @param aspect - Frame width / height
+	 * @param tolerance - Extra distance, in frame heights
+	 */
+	hitTestAlong(from: { x: number, y: number }, x: number, y: number, aspect: number, tolerance: number): SceneEntry | null {
+		const length = Math.hypot((x - from.x) * aspect, y - from.y)
+		const steps = Math.min(Math.ceil(length / Math.max(tolerance, 1e-4)), 200)
+		for (let i = steps; i >= 0; i--) {
+			const t = steps ? i / steps : 0
+			const [hit] = this.hitTest(from.x + (x - from.x) * t, from.y + (y - from.y) * t, aspect, tolerance)
+			if (hit) {
+				return hit
+			}
+		}
+		return null
+	}
+}
+
+const FONT_FAMILY = 'system-ui, -apple-system, "Segoe UI", sans-serif'
+/** Text lines are this many font sizes apart, in the video and in the text field */
+export const TEXT_LINE_HEIGHT = 1.25
+
+let measureContext: OffscreenCanvasRenderingContext2D | null | undefined
+
+/**
+ * The width of a line of text as it is painted
+ *
+ * @param line - The text
+ * @param size - Font size, in any unit
+ * @return The width, in the unit of the size
+ */
+function measureLine(line: string, size: number) {
+	if (measureContext === undefined) {
+		measureContext = typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(1, 1).getContext('2d')
+		if (measureContext) {
+			measureContext.font = `600 100px ${FONT_FAMILY}`
+		}
+	}
+	return measureContext ? measureContext.measureText(line).width / 100 * size : line.length * size * 0.6
+}
+
+/**
+ * The size of a text stroke, in frame heights
+ *
+ * @param stroke - A text stroke
+ */
+function textSize(stroke: AnStroke) {
+	const size = stroke.w / 1000
+	const lines = stroke.t!.split('\n')
+	return { width: Math.max(...lines.map((line) => measureLine(line, size))), height: lines.length * size * TEXT_LINE_HEIGHT }
+}
+
+/**
+ * The size of an arrow's head, in frame heights, as painted
+ *
+ * @param stroke - An arrow
+ */
+const arrowHead = (stroke: AnStroke) => Math.max(stroke.w / 1000 * 4, 0.012)
+
+/**
+ * Whether a point is near enough to a stroke's rectangle to be on it, checked before the
+ * exact test
+ *
+ * @param stroke - The stroke
+ * @param x - 0…1
+ * @param y - 0…1
+ * @param aspect - Frame width / height
+ * @param tolerance - In frame heights
+ */
+function nearBounds(stroke: AnStroke, x: number, y: number, aspect: number, tolerance: number) {
+	const box = strokeBounds(stroke, aspect)
+	const pad = stroke.w / 1000 + (stroke.k === 'arrow' ? arrowHead(stroke) : 0) + tolerance
+	return x * aspect >= box.x0 * aspect - pad && x * aspect <= box.x1 * aspect + pad && y >= box.y0 - pad && y <= box.y1 + pad
 }
 
 /**
@@ -282,11 +455,9 @@ export function strokeBounds(stroke: AnStroke, aspect: number) {
 		y1 = Math.max(y1, p[i + 1]! / COORD_MAX)
 	}
 	if (stroke.k === 'text') {
-		// As hitsStroke measures it
-		const size = stroke.w / 1000
-		const lines = stroke.t!.split('\n')
-		x1 = x0 + Math.max(...lines.map((line) => line.length)) * size * 0.6 / aspect
-		y1 = y0 + lines.length * size * 1.25
+		const size = textSize(stroke)
+		x1 = x0 + size.width / aspect
+		y1 = y0 + size.height
 	}
 	return { x0, y0, x1, y1 }
 }
@@ -328,10 +499,27 @@ export function hitsStroke(stroke: AnStroke, x: number, y: number, aspect: numbe
 	switch (stroke.k) {
 		case 'text': {
 			const [tx, ty] = point(0)
-			const size = stroke.w / 1000
-			const lines = stroke.t!.split('\n')
-			const width = Math.max(...lines.map((line) => line.length)) * size * 0.6
-			return px >= tx - tolerance && px <= tx + width + tolerance && py >= ty - tolerance && py <= ty + lines.length * size * 1.25 + tolerance
+			const { width, height } = textSize(stroke)
+			return px >= tx - tolerance && px <= tx + width + tolerance && py >= ty - tolerance && py <= ty + height + tolerance
+		}
+		case 'arrow': {
+			const [ax, ay] = point(0)
+			const [bx, by] = point(2)
+			if (segmentDistance(px, py, ax, ay, bx, by) <= reach) {
+				return true
+			}
+			// The head, as painted: a triangle back from the tip
+			const length = Math.hypot(bx - ax, by - ay)
+			if (!length) {
+				return false
+			}
+			const head = arrowHead(stroke)
+			const ux = (bx - ax) / length
+			const uy = (by - ay) / length
+			const along = (bx - px) * ux + (by - py) * uy
+			const across = Math.abs((px - bx) * uy - (py - by) * ux)
+			const back = head * Math.cos(Math.PI / 7)
+			return along >= -tolerance && along <= back + tolerance && across <= along * Math.tan(Math.PI / 7) + tolerance
 		}
 		case 'rect': {
 			const [ax, ay] = point(0)
@@ -469,13 +657,13 @@ export function paintStroke(ctx: Context2D, entry: Pick<SceneEntry, 'stroke' | '
 		}
 		case 'text': {
 			const size = Math.max(stroke.w / 1000 * height, 6)
-			ctx.font = `600 ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`
+			ctx.font = `600 ${size}px ${FONT_FAMILY}`
 			ctx.textBaseline = 'top'
 			// A halo in the opposite brightness keeps the text readable on any background
 			ctx.lineWidth = Math.max(size / 8, 2)
 			ctx.strokeStyle = isDark(stroke.c) ? 'rgba(255, 255, 255, 0.85)' : 'rgba(0, 0, 0, 0.75)'
 			stroke.t!.split('\n').forEach((line, index) => {
-				const y = p[1]! * sy + index * size * 1.25
+				const y = p[1]! * sy + index * size * TEXT_LINE_HEIGHT
 				ctx.strokeText(line, p[0]! * sx, y)
 				ctx.fillText(line, p[0]! * sx, y)
 			})
@@ -549,17 +737,24 @@ function isDark(color: string) {
 }
 
 /**
- * Paint all the strokes of a scene
+ * Paint all the strokes of a scene, or a layer of them
  *
  * @param ctx - Canvas context, its size is the frame's
  * @param scene - The strokes
  * @param width - Frame width in pixels
  * @param height - Frame height in pixels
  * @param now - performance.now()
+ * @param layer - 'static': the finished strokes only, see isStatic; 'live': all the rest, the
+ *                numbers and the names
  */
-export function paintScene(ctx: Context2D, scene: Scene, width: number, height: number, now: number) {
+export function paintScene(ctx: Context2D, scene: Scene, width: number, height: number, now: number, layer?: 'static' | 'live') {
 	for (const entry of scene.entries.values()) {
-		paintStroke(ctx, entry, width, height, now)
+		if (!layer || (layer === 'static') === isStatic(entry)) {
+			paintStroke(ctx, entry, width, height, now)
+		}
+	}
+	if (layer === 'static') {
+		return
 	}
 	if (scene.numbers) {
 		paintNumbers(ctx, scene, width, height)
@@ -567,6 +762,53 @@ export function paintScene(ctx: Context2D, scene: Scene, width: number, height: 
 	// The names over all the strokes
 	for (const entry of scene.entries.values()) {
 		paintLabel(ctx, scene, entry, width, height, now)
+	}
+}
+
+/**
+ * Paints a scene again and again, the finished strokes kept in a canvas of their own: a laser,
+ * a stroke being drawn or a name fading are painted again with every frame, the hundreds of
+ * strokes under them only when they change
+ */
+export class LayeredPainter {
+	private cache: OffscreenCanvas | null = null
+	private cacheCtx: OffscreenCanvasRenderingContext2D | null = null
+	private version = -1
+	private empty = true
+
+	/**
+	 * @param ctx - Canvas context, its size is the frame's (in its own units)
+	 * @param scene - The strokes
+	 * @param width - Frame width, in the units of the context
+	 * @param height - Frame height, in the units of the context
+	 * @param now - performance.now()
+	 * @param scale - Pixels per unit of the context, for a sharp cache
+	 */
+	paint(ctx: Context2D, scene: Scene, width: number, height: number, now: number, scale = 1) {
+		const cacheWidth = Math.max(Math.round(width * scale), 1)
+		const cacheHeight = Math.max(Math.round(height * scale), 1)
+		if (!this.cache || this.cache.width !== cacheWidth || this.cache.height !== cacheHeight) {
+			this.cache = new OffscreenCanvas(cacheWidth, cacheHeight)
+			this.cacheCtx = this.cache.getContext('2d')
+			this.version = -1
+		}
+		if (this.version !== scene.staticVersion && this.cacheCtx) {
+			this.cacheCtx.clearRect(0, 0, cacheWidth, cacheHeight)
+			paintScene(this.cacheCtx, scene, cacheWidth, cacheHeight, now, 'static')
+			this.version = scene.staticVersion
+			this.empty = ![...scene.entries.values()].some(isStatic)
+		}
+		if (!this.empty) {
+			ctx.drawImage(this.cache, 0, 0, width, height)
+		}
+		paintScene(ctx, scene, width, height, now, 'live')
+	}
+
+	/** Let go of the cache, until the next paint */
+	release() {
+		this.cache = null
+		this.cacheCtx = null
+		this.version = -1
 	}
 }
 
@@ -582,7 +824,7 @@ export function paintScene(ctx: Context2D, scene: Scene, width: number, height: 
 function paintNumbers(ctx: Context2D, scene: Scene, width: number, height: number) {
 	const radius = Math.max(Math.round(height * 0.018), 10)
 	ctx.save()
-	ctx.font = `700 ${Math.round(radius * 1.2)}px system-ui, -apple-system, "Segoe UI", sans-serif`
+	ctx.font = `700 ${Math.round(radius * 1.2)}px ${FONT_FAMILY}`
 	ctx.textAlign = 'center'
 	ctx.textBaseline = 'middle'
 	let number = 0
@@ -644,7 +886,7 @@ export function labelBox(ctx: Context2D, name: string, stroke: AnStroke, width: 
 	const size = Math.max(Math.round(height * 0.016), 11)
 	const padding = size * 0.4
 	const text = name.slice(0, 40)
-	ctx.font = `600 ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`
+	ctx.font = `600 ${size}px ${FONT_FAMILY}`
 	const boxWidth = ctx.measureText(text).width + padding * 2
 	const boxHeight = size + padding * 2
 	const offset = Math.max(stroke.w / 1000 * height, 4) + 6
@@ -695,6 +937,7 @@ export type SceneChange
 		| { t: 'move', a: string, id: number, dx: number, dy: number }
 		| { t: 'style', a: string, id: number, c?: string, w?: number }
 		| { t: 'numbers', on: boolean }
+		| { t: 'finish', a: string }
 		| { t: 'clear' }
 
 /**
@@ -719,6 +962,9 @@ export function applyChange(scene: Scene, change: SceneChange) {
 			break
 		case 'clear':
 			scene.clear()
+			break
+		case 'finish':
+			scene.finish(change.a)
 			break
 		case 'move':
 			scene.translate(change.a, change.id, change.dx, change.dy)

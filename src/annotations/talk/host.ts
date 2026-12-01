@@ -22,6 +22,8 @@ import type { Channel } from './channel.ts'
 import { getCurrentUser } from '@nextcloud/auth'
 import { LIMITS } from '../protocol.ts'
 
+const encoder = new TextEncoder()
+
 /**
  * The presenter's side of one call signaling connection
  */
@@ -34,6 +36,11 @@ export class Host {
 	/** Frames not told yet, per drawer, see AnFrames */
 	private readonly frames = new Map<string, number[]>()
 	private framesTimer: number | null = null
+	/**
+	 * The highest stroke id of each author seen: a drawer whose drawing starts anew (the
+	 * presenter's own panel) goes on after it, deleted strokes included, see AnScene.next
+	 */
+	private readonly lastIds = new Map<string, number>()
 
 	constructor(
 		private readonly channel: Channel,
@@ -151,6 +158,25 @@ export class Host {
 		this.applied.delete(sessionId)
 		this.frames.delete(sessionId)
 		this.updatePainting()
+		// What they were drawing stays as it is, finished: their name goes away from it
+		const finished = this.scene.finish(sessionId)
+		if (finished.length) {
+			this.toOverlay({ t: 'finish', a: sessionId })
+			for (const entry of finished) {
+				this.broadcast({ op: 'add', s: entry.stroke, a: sessionId, done: true })
+			}
+			this.capture.invalidate()
+		}
+	}
+
+	/**
+	 * @param author - Session id
+	 * @param id - A stroke id of theirs
+	 */
+	private seenId(author: string, id: number) {
+		if (id > (this.lastIds.get(author) ?? 0)) {
+			this.lastIds.set(author, id)
+		}
 	}
 
 	/**
@@ -190,6 +216,7 @@ export class Host {
 				}
 				if (scene.put(from, message.s, message.done ?? false)) {
 					changed = true
+					this.seenId(from, message.s.id)
 					this.toOverlay({ t: 'put', a: from, s: message.s, done: message.done ?? false, ...(name ? { name } : {}) })
 					this.broadcast({ op: 'add', s: message.s, a: from, ...(message.done ? { done: true } : {}) }, from)
 				}
@@ -202,6 +229,32 @@ export class Host {
 					this.broadcast({ op: 'pts', id: message.id, p: message.p, a: from, ...(message.done ? { done: true } : {}) }, from)
 				}
 				break
+			case 'adds': {
+				// Strokes put back: of the drawer, or of whoever drew them, under the same id. Only
+				// where nothing is, and only ids the author used: a stroke of theirs is never replaced.
+				const added: { a: string, s: AnStroke, done: true }[] = []
+				for (const item of message.list) {
+					const author = item.a ?? from
+					if (scene.get(author, item.s.id) || (author !== from && item.s.id > (this.lastIds.get(author) ?? 0))) {
+						continue
+					}
+					if (scene.put(author, item.s, true)) {
+						this.seenId(author, item.s.id)
+						added.push({ a: author, s: item.s, done: true })
+						this.toOverlay({ t: 'put', a: author, s: item.s, done: true })
+					}
+				}
+				if (added.length) {
+					changed = true
+					// As a part of the scene: every client knows that message
+					for (const sessionId of this.subscribers) {
+						if (sessionId !== from) {
+							this.sendList(sessionId, added, false)
+						}
+					}
+				}
+				break
+			}
 			case 'del': {
 				// Anyone may erase anything, as on a whiteboard
 				const removed = message.ids.filter(([author, id]) => scene.delete(author, id))
@@ -294,6 +347,7 @@ export class Host {
 				}
 				return
 			case 'add':
+			case 'adds':
 			case 'pts':
 			case 'del':
 			case 'move':
@@ -316,28 +370,43 @@ export class Host {
 	 * @param to - Session id
 	 */
 	private sendScene(to: string) {
-		let list: { a: string, s: AnStroke, done?: boolean }[] = []
-		let bytes = 0
-		let first = true
+		const list = [...this.scene.entries.values()]
+			.filter((entry) => entry.stroke.k !== 'laser')
+			.map((entry) => ({ a: entry.author, s: entry.stroke, ...(entry.done ? { done: true } : {}) }))
+		this.sendList(to, list, true)
+		this.sendTo(to, { op: 'opt', numbers: this.scene.numbers })
+	}
+
+	/**
+	 * Send strokes as scene messages, as many as fit in each
+	 *
+	 * @param to - Session id
+	 * @param items - The strokes
+	 * @param first - Whether they replace everything the drawer has
+	 */
+	private sendList(to: string, items: { a: string, s: AnStroke, done?: boolean }[], first: boolean) {
+		// The envelope: type, v, op, first, next, to, and what the signaling adds around it
+		const ENVELOPE = 256
+		let list: typeof items = []
+		let bytes = ENVELOPE
 		const flush = () => {
-			this.sendTo(to, { op: 'scene', list, first })
+			const next = first ? (this.lastIds.get(to) ?? 0) + 1 : undefined
+			this.sendTo(to, { op: 'scene', list, first, ...(next ? { next } : {}) })
 			list = []
-			bytes = 0
+			bytes = ENVELOPE
 			first = false
 		}
-		for (const entry of this.scene.entries.values()) {
-			if (entry.stroke.k === 'laser') {
-				continue
-			}
-			const item = { a: entry.author, s: entry.stroke, ...(entry.done ? { done: true } : {}) }
-			const size = JSON.stringify(item).length
+		for (const item of items) {
+			// Bytes, not characters: a text may be in any script. The comma between items too.
+			const size = encoder.encode(JSON.stringify(item)).length + 1
 			if (bytes + size > LIMITS.MAX_SCENE_BYTES && list.length) {
 				flush()
 			}
 			list.push(item)
 			bytes += size
 		}
-		flush()
-		this.sendTo(to, { op: 'opt', numbers: this.scene.numbers })
+		if (list.length || first) {
+			flush()
+		}
 	}
 }

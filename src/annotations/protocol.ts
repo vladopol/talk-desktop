@@ -55,6 +55,13 @@ export const LIMITS = Object.freeze({
 	FRAMES_INTERVAL: 50,
 	/** Frames in one fr message */
 	MAX_FRAMES_PER_MESSAGE: 100,
+	/**
+	 * Messages per second a drawer sends at most: more wait in a queue. Under the presenter's
+	 * MAX_MESSAGES_PER_SECOND, with room for the presenter's own messages it relays.
+	 */
+	MAX_SEND_PER_SECOND: 50,
+	/** A laser line not finished gets no more points after this long: its drawer is gone */
+	LASER_STALL: 5000,
 })
 
 /** A stroke as it travels */
@@ -74,8 +81,11 @@ export type AnStroke = {
 
 type Base<Op extends string> = { type: typeof AN_TYPE, v: typeof AN_VERSION, op: Op }
 
-/** Announces the module; host: this client shares a screen that can be drawn on now */
-export type AnHello = Base<'hello'> & { host: boolean, re?: boolean }
+/**
+ * Announces the module; host: this client shares a screen that can be drawn on now. b: it takes
+ * adds and tells the next stroke id in the scene (older clients leave it out)
+ */
+export type AnHello = Base<'hello'> & { host: boolean, re?: boolean, b?: boolean }
 /** Viewer → presenter: start or stop receiving the strokes, with the drawing mode */
 export type AnSub = Base<'sub'> & { on: boolean }
 /**
@@ -92,8 +102,19 @@ export type AnPts = Base<'pts'> & Numbered & { id: number, p: number[], a?: stri
 export type AnDel = Base<'del'> & Numbered & { ids: [string, number][] }
 /** Presenter → viewers: everything was removed */
 export type AnClear = Base<'clear'>
-/** Presenter → a viewer who starts drawing: what is drawn already, in parts; first replaces all */
-export type AnScene = Base<'scene'> & { list: { a: string, s: AnStroke, done?: boolean }[], first: boolean }
+/**
+ * Presenter → a viewer who starts drawing: what is drawn already, in parts; first replaces all.
+ * next, in the first part: the lowest stroke id the viewer has not used yet on this screen,
+ * deleted strokes included. Also sent with first: false to pass on strokes put back by adds.
+ */
+export type AnScene = Base<'scene'> & { list: { a: string, s: AnStroke, done?: boolean }[], first: boolean, next?: number }
+
+/**
+ * Drawer → presenter: put finished strokes back at once, e.g. when an erase is undone. a: the
+ * author they had, when not the drawer: a stroke keeps who drew it and its id. Only to a
+ * presenter that said b in its hello.
+ */
+export type AnAdds = Base<'adds'> & Numbered & { list: { a?: string, s: AnStroke }[] }
 
 /** Move a stroke of anyone by a distance, in frame units; sent in parts while it is dragged */
 export type AnMove = Base<'move'> & Numbered & { key: [string, number], dx: number, dy: number }
@@ -112,7 +133,7 @@ export type AnOpt = Base<'opt'> & Numbered & { numbers: boolean }
  */
 export type AnFrames = Base<'fr'> & { f: number[] }
 
-export type AnMessage = AnHello | AnSub | AnAdd | AnPts | AnDel | AnClear | AnScene | AnMove | AnStyle | AnOpt | AnFrames
+export type AnMessage = AnHello | AnSub | AnAdd | AnAdds | AnPts | AnDel | AnClear | AnScene | AnMove | AnStyle | AnOpt | AnFrames
 export type AnPayload = AnMessage extends infer M ? M extends AnMessage ? Omit<M, 'type' | 'v'> : never : never
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -170,11 +191,16 @@ export function parseAnMessage(raw: unknown): AnMessage | null {
 	}
 	switch (raw.op) {
 		case 'hello':
-			return typeof raw.host === 'boolean' && (raw.re === undefined || typeof raw.re === 'boolean') ? raw as AnHello : null
+			return typeof raw.host === 'boolean' && (raw.re === undefined || typeof raw.re === 'boolean') && (raw.b === undefined || typeof raw.b === 'boolean') ? raw as AnHello : null
 		case 'sub':
 			return typeof raw.on === 'boolean' ? raw as AnSub : null
 		case 'add':
 			return isStroke(raw.s) ? raw as AnAdd : null
+		case 'adds':
+			return Array.isArray(raw.list) && raw.list.length > 0 && raw.list.length <= LIMITS.MAX_STROKES
+				&& raw.list.every((item) => isObject(item) && (item.a === undefined || isAuthor(item.a)) && isStroke(item.s))
+				? raw as AnAdds
+				: null
 		case 'pts':
 			return isInt(raw.id, 0, Number.MAX_SAFE_INTEGER) && isPoints(raw.p, LIMITS.MAX_POINTS_PER_MESSAGE) ? raw as AnPts : null
 		case 'del':
@@ -205,6 +231,7 @@ export function parseAnMessage(raw: unknown): AnMessage | null {
 				: null
 		case 'scene':
 			return typeof raw.first === 'boolean' && Array.isArray(raw.list) && raw.list.length <= LIMITS.MAX_STROKES
+				&& (raw.next === undefined || isInt(raw.next, 1, Number.MAX_SAFE_INTEGER))
 				&& raw.list.every((item) => isObject(item) && isAuthor(item.a) && isStroke(item.s) && (item.done === undefined || typeof item.done === 'boolean'))
 				? raw as AnScene
 				: null
