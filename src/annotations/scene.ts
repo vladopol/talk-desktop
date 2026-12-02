@@ -733,15 +733,24 @@ export function paintStroke(ctx: Context2D, entry: Pick<SceneEntry, 'stroke' | '
 }
 
 /**
- * The layers of a laser line, from the bottom: width and opacity of each, against the line. The
- * wide faint ones are its glow. Not a blurred shadow: blurring each of a few hundred segments
- * took longer than a frame lasts, on the drawer's screen and in the presenter's video.
+ * How long before the newest point a laser line has tapered to nothing: Excalidraw tapers over
+ * its last 50 points, which are 0.83 s of moving at 60 events a second. Counted in time here,
+ * since the points here are many more (all the coalesced pointer events).
  */
-const LASER_LAYERS = [[3.5, 0.12], [2, 0.25], [1, 1]] as const
+const LASER_TAIL = 830
+/** How much each point of a laser line is drawn towards the one before: smooths the jitter */
+const LASER_STREAMLINE = 0.4
 
 /**
- * A laser line: each point lives LASER_TRAIL, so the line thins and fades from its tail
- * towards the pointer, like a trace
+ * Excalidraw's easing: the line keeps its width most of the way and narrows near its end
+ *
+ * @param x - 0…1
+ */
+const easeOut = (x: number) => 1 - (1 - x) ** 4
+
+/**
+ * A laser line as in Excalidraw (Nextcloud Whiteboard): solid, smoothed, thinning to a point
+ * both with time, each point lives LASER_TRAIL, and towards its tail, like a comet.
  *
  * @param ctx - Canvas context, styled
  * @param p - Points
@@ -754,35 +763,47 @@ const LASER_LAYERS = [[3.5, 0.12], [2, 0.25], [1, 1]] as const
 function paintLaser(ctx: Context2D, p: number[], times: number[], sx: number, sy: number, lineWidth: number, now: number) {
 	const life = (i: number) => Math.max(0, 1 - (now - (times[i] ?? now)) / LIMITS.LASER_TRAIL)
 	const count = p.length / 2
+	if (count === 0) {
+		return
+	}
 	// Only the tail that is still alive: the older points are gone
 	let first = count - 1
 	while (first > 0 && life(first - 1) > 0) {
 		first--
 	}
-	const head = life(count - 1)
-	// Flat ends: round ones overlap at every joint, and the overlaps of a translucent line show
-	// as beads along it. The points are a few pixels apart, so the joints show no gaps.
-	ctx.lineCap = 'butt'
-	for (const [scale, opacity] of LASER_LAYERS) {
-		for (let i = first; i + 1 < count; i++) {
-			const remaining = life(i + 1)
-			if (remaining <= 0) {
-				continue
-			}
-			ctx.globalAlpha = remaining * opacity
-			ctx.lineWidth = Math.max(lineWidth * remaining * scale, 0.5)
-			ctx.beginPath()
-			ctx.moveTo(p[i * 2]! * sx, p[i * 2 + 1]! * sy)
-			ctx.lineTo(p[i * 2 + 2]! * sx, p[i * 2 + 3]! * sy)
-			ctx.stroke()
+	// Smoothed from the tail towards the pointer
+	const xs: number[] = [p[first * 2]! * sx]
+	const ys: number[] = [p[first * 2 + 1]! * sy]
+	for (let i = first + 1; i < count; i++) {
+		const last = xs.length - 1
+		xs.push(xs[last]! + (p[i * 2]! * sx - xs[last]!) * (1 - LASER_STREAMLINE))
+		ys.push(ys[last]! + (p[i * 2 + 1]! * sy - ys[last]!) * (1 - LASER_STREAMLINE))
+	}
+	// Radius of each point: the smaller of its age and how far back from the newest point it is
+	const newest = times[count - 1] ?? now
+	const radii = xs.map((_, j) => {
+		const along = Math.max(0, 1 - (newest - (times[first + j] ?? newest)) / LASER_TAIL)
+		return lineWidth / 2 * Math.min(easeOut(along), easeOut(life(first + j)))
+	})
+	// Opaque, so the round ends of the pieces overlap without showing
+	ctx.lineCap = 'round'
+	for (let j = 0; j + 1 < xs.length; j++) {
+		const width = radii[j]! + radii[j + 1]!
+		if (width < 0.5) {
+			continue
 		}
-		// The head, round under the pointer
-		if (head > 0) {
-			ctx.globalAlpha = head * opacity
-			ctx.beginPath()
-			ctx.arc(p[p.length - 2]! * sx, p[p.length - 1]! * sy, lineWidth * head * scale / 2, 0, Math.PI * 2)
-			ctx.fill()
-		}
+		ctx.lineWidth = width
+		ctx.beginPath()
+		ctx.moveTo(xs[j]!, ys[j]!)
+		ctx.lineTo(xs[j + 1]!, ys[j + 1]!)
+		ctx.stroke()
+	}
+	// A dot while the pointer holds still or the line has one point
+	const head = radii[xs.length - 1]!
+	if (head >= 0.25) {
+		ctx.beginPath()
+		ctx.arc(xs[xs.length - 1]!, ys[xs.length - 1]!, head, 0, Math.PI * 2)
+		ctx.fill()
 	}
 }
 

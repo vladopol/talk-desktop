@@ -15,7 +15,7 @@ import AnnotationToolbar from './AnnotationToolbar.vue'
 import { LIMITS, PATH_TOOLS, TOOLS } from '../protocol.ts'
 import { LayeredPainter, paintStroke, strokeBounds, strokeKey, TEXT_LINE_HEIGHT } from '../scene.ts'
 import { ECHO_LIMIT, echoPart, FALLBACK_DELAY, isNewerThanVideo, sameStroke, ShapeCovers, shownIndex } from './echo.ts'
-import { COLORS, DEFAULT_COLORS, hasColor, LASER_COLOR, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES, toolOfKey } from './tools.ts'
+import { COLORS, DEFAULT_COLORS, hasColor, LASER_COLOR, LASER_WIDTHS, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES, toolOfKey } from './tools.ts'
 import { VideoSync } from './videoSync.ts'
 
 /*
@@ -258,7 +258,7 @@ function widthFor(drawTool: AnTool) {
  * @return Its thin, medium and thick widths
  */
 function widthsFor(drawTool: AnTool) {
-	return drawTool === 'marker' ? MARKER_WIDTHS : drawTool === 'text' ? TEXT_SIZES : LINE_WIDTHS
+	return drawTool === 'marker' ? MARKER_WIDTHS : drawTool === 'text' ? TEXT_SIZES : drawTool === 'laser' ? LASER_WIDTHS : LINE_WIDTHS
 }
 
 /**
