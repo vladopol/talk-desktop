@@ -19,16 +19,17 @@ import IconEllipseOutline from 'vue-material-design-icons/EllipseOutline.vue'
 import IconEraser from 'vue-material-design-icons/Eraser.vue'
 import IconFormatListNumbered from 'vue-material-design-icons/FormatListNumbered.vue'
 import IconFormatText from 'vue-material-design-icons/FormatText.vue'
-import IconLaserPointer from 'vue-material-design-icons/LaserPointer.vue'
 import IconMarker from 'vue-material-design-icons/Marker.vue'
 import IconMinus from 'vue-material-design-icons/Minus.vue'
 import IconPencilOutline from 'vue-material-design-icons/PencilOutline.vue'
 import IconRectangleOutline from 'vue-material-design-icons/RectangleOutline.vue'
 import IconRedo from 'vue-material-design-icons/Redo.vue'
+import IconRhombusOutline from 'vue-material-design-icons/RhombusOutline.vue'
 import IconTrashCanOutline from 'vue-material-design-icons/TrashCanOutline.vue'
 import IconTriangleOutline from 'vue-material-design-icons/TriangleOutline.vue'
 import IconUndo from 'vue-material-design-icons/Undo.vue'
-import { COLORS, hasColor } from './tools.ts'
+import IconLaser from './IconLaser.vue'
+import { COLORS, hasColor, TOOL_KEYS } from './tools.ts'
 
 const props = defineProps<{
 	tool: ToolbarTool
@@ -67,7 +68,7 @@ type Group = { id: string, label: string, tools: { tool: ToolbarTool, label: str
 
 /** Tools grouped as on the toolbar: a group shows the last tool picked from it */
 const GROUPS: Group[] = [
-	{ id: 'cursor', label: t('talk_desktop', 'Cursor'), tools: [{ tool: 'cursor', label: t('talk_desktop', 'Cursor'), icon: IconCursorDefaultOutline }], options: false },
+	{ id: 'cursor', label: t('talk_desktop', 'Cursor'), tools: [{ tool: 'cursor', label: `${t('talk_desktop', 'Cursor')} — Esc`, icon: IconCursorDefaultOutline }], options: false },
 	{ id: 'move', label: t('talk_desktop', 'Move drawings'), tools: [{ tool: 'move', label: t('talk_desktop', 'Move drawings: drag one, Delete removes it'), icon: IconCursorMove }], options: false },
 	{
 		id: 'pen',
@@ -93,6 +94,7 @@ const GROUPS: Group[] = [
 		label: t('talk_desktop', 'Shapes'),
 		tools: [
 			{ tool: 'rect', label: t('talk_desktop', 'Rectangle'), icon: IconRectangleOutline },
+			{ tool: 'diamond', label: t('talk_desktop', 'Diamond'), icon: IconRhombusOutline },
 			{ tool: 'ellipse', label: t('talk_desktop', 'Ellipse'), icon: IconEllipseOutline },
 			{ tool: 'triangle', label: t('talk_desktop', 'Triangle'), icon: IconTriangleOutline },
 		],
@@ -100,8 +102,14 @@ const GROUPS: Group[] = [
 	},
 	{ id: 'text', label: t('talk_desktop', 'Text'), tools: [{ tool: 'text', label: t('talk_desktop', 'Text'), icon: IconFormatText }], options: true },
 	{ id: 'eraser', label: t('talk_desktop', 'Eraser'), tools: [{ tool: 'eraser', label: t('talk_desktop', 'Eraser'), icon: IconEraser }], options: false },
-	{ id: 'laser', label: t('talk_desktop', 'Laser pointer, fades away'), tools: [{ tool: 'laser', label: t('talk_desktop', 'Laser pointer, fades away'), icon: IconLaserPointer }], options: true },
+	{ id: 'laser', label: t('talk_desktop', 'Laser pointer'), tools: [{ tool: 'laser', label: t('talk_desktop', 'Laser pointer'), icon: IconLaser }], options: true },
 ]
+
+/**
+ * @param item - A tool of a group
+ * @return Its name, with its key if it has one
+ */
+const titleOf = (item: Group['tools'][number]) => TOOL_KEYS[item.tool] ? `${item.label} — ${TOOL_KEYS[item.tool]}` : item.label
 
 const SIZE_LABELS = [t('talk_desktop', 'Thin'), t('talk_desktop', 'Medium'), t('talk_desktop', 'Thick')]
 
@@ -196,6 +204,14 @@ watch(() => props.selection?.key, (picked) => {
 	}
 })
 
+// A tool picked by its key: its group shows it from now on
+watch(() => props.tool, (tool) => {
+	const group = GROUPS.find((item) => item.tools.some((entry) => entry.tool === tool))
+	if (group) {
+		picked.value[group.id] = tool
+	}
+})
+
 const activeGroup = computed(() => GROUPS.find((group) => group.tools.some((item) => item.tool === props.tool))?.id)
 
 /**
@@ -252,7 +268,8 @@ function pick(group: Group, tool: ToolbarTool) {
 				:class="{ 'annotation-toolbar__button--active': activeGroup === group.id }"
 				:aria-pressed="activeGroup === group.id"
 				:aria-label="shown(group).label"
-				:title="shown(group).label"
+				:aria-keyshortcuts="TOOL_KEYS[shown(group).tool]"
+				:title="titleOf(shown(group))"
 				@click="onGroupClick(group)">
 				<component :is="shown(group).icon" :size="20" />
 				<span
@@ -275,7 +292,8 @@ function pick(group: Group, tool: ToolbarTool) {
 							class="annotation-toolbar__button"
 							:class="{ 'annotation-toolbar__button--active': tool === item.tool }"
 							:aria-label="item.label"
-							:title="item.label"
+							:aria-keyshortcuts="TOOL_KEYS[item.tool]"
+							:title="titleOf(item)"
 							@click="pick(group, item.tool)">
 							<component :is="item.icon" :size="20" />
 						</button>

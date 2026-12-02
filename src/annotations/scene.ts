@@ -544,6 +544,14 @@ export function hitsStroke(stroke: AnStroke, x: number, y: number, aspect: numbe
 			return segmentDistance(px, py, tx, ty, bx, by) <= reach || segmentDistance(px, py, bx, by, ax, by) <= reach
 				|| segmentDistance(px, py, ax, by, tx, ty) <= reach
 		}
+		case 'diamond': {
+			const [ax, ay] = point(0)
+			const [bx, by] = point(2)
+			const cx = (ax + bx) / 2
+			const cy = (ay + by) / 2
+			return segmentDistance(px, py, cx, ay, bx, cy) <= reach || segmentDistance(px, py, bx, cy, cx, by) <= reach
+				|| segmentDistance(px, py, cx, by, ax, cy) <= reach || segmentDistance(px, py, ax, cy, cx, ay) <= reach
+		}
 		case 'ellipse': {
 			const [ax, ay] = point(0)
 			const [bx, by] = point(2)
@@ -681,6 +689,21 @@ export function paintStroke(ctx: Context2D, entry: Pick<SceneEntry, 'stroke' | '
 			const x = Math.min(p[0]!, p[2]!) * sx
 			const y = Math.min(p[1]!, p[3]!) * sy
 			ctx.strokeRect(x, y, Math.abs(p[2]! - p[0]!) * sx, Math.abs(p[3]! - p[1]!) * sy)
+			break
+		}
+		case 'diamond': {
+			// The corners in the middle of the sides of the rectangle dragged
+			const ax = p[0]! * sx
+			const ay = p[1]! * sy
+			const bx = p[2]! * sx
+			const by = p[3]! * sy
+			ctx.beginPath()
+			ctx.moveTo((ax + bx) / 2, ay)
+			ctx.lineTo(bx, (ay + by) / 2)
+			ctx.lineTo((ax + bx) / 2, by)
+			ctx.lineTo(ax, (ay + by) / 2)
+			ctx.closePath()
+			ctx.stroke()
 			break
 		}
 		case 'ellipse': {

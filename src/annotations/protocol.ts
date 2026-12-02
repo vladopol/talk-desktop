@@ -17,7 +17,7 @@ export const AN_VERSION = 1
 /** Positions are integers 0…COORD_MAX across the frame */
 export const COORD_MAX = 10_000
 
-export const TOOLS = ['pen', 'marker', 'laser', 'line', 'arrow', 'rect', 'ellipse', 'text', 'dashed', 'triangle'] as const
+export const TOOLS = ['pen', 'marker', 'laser', 'line', 'arrow', 'rect', 'ellipse', 'text', 'dashed', 'triangle', 'diamond'] as const
 export type AnTool = typeof TOOLS[number]
 
 /** Tools whose points are a free path, sent in parts while drawing; the others have two points */
