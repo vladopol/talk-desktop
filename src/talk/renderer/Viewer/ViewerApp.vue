@@ -53,6 +53,18 @@ const hasNext = computed(() => currentIndex.value !== -1 && (currentIndex.value 
  * @param {() => void} options.onClose - Callback called then the modal is closed
  */
 function open(options = {}) {
+	// Talk opens the Viewer right after creating a new file from a template (whiteboard, office documents),
+	// even if the desktop Viewer has no handler for it - the result was an empty black modal.
+	// Open such a file in the web browser instead, where the server's apps can edit it collaboratively.
+	const fileInfo = options.fileInfo
+	if (fileInfo && !window.OCA.Viewer.availableHandlers.some((handler) => handler.mimes.includes(fileInfo.mime))) {
+		// Same-origin non-desktop URL - goes to the default browser via the window open handler
+		window.open(generateUrl(`/f/${fileInfo.fileid}`), '_blank')
+		// After the caller's nextTick, so it does not mark the Viewer as open after it was "closed"
+		setTimeout(() => options.onClose?.())
+		return
+	}
+
 	onClose.value = options.onClose ?? noop
 	file.value = options.fileInfo ?? null
 	list.value = options.list?.length ? options.list : (file.value ? [file.value] : [])

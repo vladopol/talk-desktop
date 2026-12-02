@@ -17,7 +17,7 @@ Everything here is specific to the fork. Nothing in this document applies to
 
 ## What is in the build
 
-Five of the changes live in the desktop client, three in the built-in Talk (`spreed`),
+Six of the changes live in the desktop client, three in the built-in Talk (`spreed`),
 which is bundled into the app at build time, and one, remote control, in both.
 
 | # | Change | Repository | Platforms |
@@ -31,6 +31,7 @@ which is bundled into the app at build time, and one, remote control, in both.
 | 7 | Outline every shared screen with a yellow 1 px border, so a share is not forgotten with the Talk window minimized | talk-desktop | all |
 | 8 | Remote control during screen sharing: another participant drives the presenter's mouse and keyboard and exchanges text through the clipboard, with consent every time ([REMOTE-CONTROL.md](REMOTE-CONTROL.md)) | talk-desktop + spreed | presenter: Windows, macOS, Linux on X11; controller: all |
 | 9 | Draw the tooltips of `title` attributes on macOS, where the native ones do not show | talk-desktop | macOS |
+| 10 | Open a file the built-in viewer cannot show (a whiteboard, an office document just created from the "+" menu) in the web browser, instead of an empty black viewer | talk-desktop | all |
 
 Change 4 has an end date: upstream closed the pull request because the viewer is to be
 replaced by `@nextcloud/viewer` ([spreed#19504](https://github.com/nextcloud/spreed/pull/19504)),
@@ -498,6 +499,8 @@ before handing a build out:
 - install it on a clean machine of the target platform,
 - start a call and confirm changes 1 and 3,
 - confirm change 2 on Windows, where it is the only place it is active.
+- create a "New whiteboard" and a new document from the "+" menu of a chat and confirm both
+  open in the web browser and no empty viewer is left behind (change 10).
 
 Change 1 is worth walking through with a screen share running, as that is where it has
 broken so far: share a screen, browse another conversation, open a file and a dialog
