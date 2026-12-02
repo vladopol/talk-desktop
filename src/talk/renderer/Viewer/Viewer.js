@@ -55,15 +55,9 @@ export function createViewer() {
 				mimes: ['application/pdf'],
 				component: ViewerHandlerPdf,
 			},
-			{
-				id: 'text',
-				group: 'document',
-				mimes: [
-					'text/markdown',
-					'text/plain',
-				],
-				component: ViewerHandlerText,
-			},
+			// No handler for text and Markdown documents: shown here they are read-only. Without one,
+			// a click in the chat follows the file's link and a new file from the "+" menu goes to
+			// ViewerApp's fallback, both open the web browser, where the Text app edits them.
 			{
 				id: 'text',
 				group: 'code',
