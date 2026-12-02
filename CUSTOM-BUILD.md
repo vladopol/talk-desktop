@@ -31,7 +31,7 @@ which is bundled into the app at build time, and one, remote control, in both.
 | 7 | Outline every shared screen with a yellow 1 px border, so a share is not forgotten with the Talk window minimized | talk-desktop | all |
 | 8 | Remote control during screen sharing: another participant drives the presenter's mouse and keyboard and exchanges text through the clipboard, with consent every time ([REMOTE-CONTROL.md](REMOTE-CONTROL.md)) | talk-desktop + spreed | presenter: Windows, macOS, Linux on X11; controller: all |
 | 9 | Draw the tooltips of `title` attributes on macOS, where the native ones do not show | talk-desktop | macOS |
-| 10 | Open a file the built-in viewer cannot show (a whiteboard, an office document just created from the "+" menu) in the web browser, instead of an empty black viewer | talk-desktop | all |
+| 10 | A file created from the "+" menu of a conversation (text, Markdown, whiteboard, office document) opens in the web browser, where it can be edited, also by the others in the conversation (spreed, since build-32: the built-in viewer shows text read-only). Any other file the built-in viewer cannot show opens there too, instead of an empty black viewer (talk-desktop, since build-29) | talk-desktop + spreed | all |
 | 11 | Draw over a screen share: every participant draws, everyone sees the drawing, including the presenter, browser and phone participants ([ANNOTATIONS.md](ANNOTATIONS.md)) | talk-desktop | drawing: all; presenter's screen: Windows, macOS, Linux on X11 |
 
 Change 4 has an end date: upstream closed the pull request because the viewer is to be
