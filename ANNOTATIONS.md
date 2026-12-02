@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-12 built and tested, build-an-13 (hardening, dashed line, triangle) not yet.**
+**Status: in the custom build since build-29 (change 11 in [CUSTOM-BUILD.md](CUSTOM-BUILD.md)); build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-13 built and tested.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents

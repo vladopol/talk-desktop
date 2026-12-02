@@ -17,7 +17,7 @@ Everything here is specific to the fork. Nothing in this document applies to
 
 ## What is in the build
 
-Six of the changes live in the desktop client, three in the built-in Talk (`spreed`),
+Seven of the changes live in the desktop client, three in the built-in Talk (`spreed`),
 which is bundled into the app at build time, and one, remote control, in both.
 
 | # | Change | Repository | Platforms |
@@ -32,6 +32,7 @@ which is bundled into the app at build time, and one, remote control, in both.
 | 8 | Remote control during screen sharing: another participant drives the presenter's mouse and keyboard and exchanges text through the clipboard, with consent every time ([REMOTE-CONTROL.md](REMOTE-CONTROL.md)) | talk-desktop + spreed | presenter: Windows, macOS, Linux on X11; controller: all |
 | 9 | Draw the tooltips of `title` attributes on macOS, where the native ones do not show | talk-desktop | macOS |
 | 10 | Open a file the built-in viewer cannot show (a whiteboard, an office document just created from the "+" menu) in the web browser, instead of an empty black viewer | talk-desktop | all |
+| 11 | Draw over a screen share: every participant draws, everyone sees the drawing, including the presenter, browser and phone participants ([ANNOTATIONS.md](ANNOTATIONS.md)) | talk-desktop | drawing: all; presenter's screen: Windows, macOS, Linux on X11 |
 
 Change 4 has an end date: upstream closed the pull request because the viewer is to be
 replaced by `@nextcloud/viewer` ([spreed#19504](https://github.com/nextcloud/spreed/pull/19504)),
