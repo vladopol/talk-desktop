@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: in the custom build since build-29 (change 11 in [CUSTOM-BUILD.md](CUSTOM-BUILD.md)); build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-13 built and tested; diamond, Whiteboard's laser icon and cursor, tool keys since build-30.**
+**Status: in the custom build since build-29 (change 11 in [CUSTOM-BUILD.md](CUSTOM-BUILD.md)); build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-13 built and tested; diamond, Whiteboard's laser icon and cursor, tool keys since build-30; the laser drawn as in Whiteboard since build-31.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -279,7 +279,7 @@ colour and thickness are kept in `localStorage`.
 | Shapes | Rectangle, diamond, ellipse or triangle. The diamond's corners are in the middle of the sides of the rectangle dragged. The triangle's top is in the middle of the side where the drag starts: dragged upwards, it points down |
 | Text | Click, type; Enter starts a new line, Ctrl/Cmd+Enter or a click beside it places the text, Esc cancels. The field grows to the right as typed, one line high until Enter, up to the frame's right edge; there it scrolls, it does not wrap |
 | Eraser | Click or drag over strokes |
-| Laser | Glowing line that thins and fades from its tail: each point lives 1 s, so it trails the pointer. Icon and mouse cursor are Excalidraw's (MIT), as in Nextcloud Whiteboard; the cursor has its white back, the shared screen may be dark |
+| Laser | As in Excalidraw (Nextcloud Whiteboard) since build-31: a thin solid red line, smoothed (streamline 0.4), that narrows near its tail and vanishes. Each point lives 1 s, and the line tapers over the last 0.83 s of moving (Excalidraw: last 50 points; counted in time here, the points are many more). Thicknesses 3/5/8 thousandths of the frame height. Up to build-30 it was a glowing line in three layers that faded in opacity. Icon and mouse cursor are Excalidraw's (MIT); the cursor has its white back, the shared screen may be dark |
 | Undo, Redo | |
 | Erase everything | |
 | Close | Leave the drawing mode |

@@ -10,8 +10,8 @@ export type ToolbarTool = AnTool | 'cursor' | 'move' | 'eraser'
 
 export const COLORS = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#1e88e5', '#8e24aa', '#000000', '#ffffff']
 
-/** The laser is always red: it points, it does not mark */
-export const LASER_COLOR = '#ff1a1a'
+/** The laser is always red, as in Excalidraw: it points, it does not mark */
+export const LASER_COLOR = '#ff0000'
 
 /** Each tool keeps a colour and a thickness of its own; these are the first ones */
 export const DEFAULT_COLORS: Partial<Record<AnTool, string>> = {
@@ -63,6 +63,8 @@ export function toolOfKey(code: string): ToolbarTool | undefined {
 
 /** Width of a line, in thousandths of the frame height, for thin, medium and thick */
 export const LINE_WIDTHS = [3, 6, 12]
+/** The laser is thin, as in Excalidraw: the medium one is its width in a window as high as the video */
+export const LASER_WIDTHS = [3, 5, 8]
 /** The highlighter is wider than the pen */
 export const MARKER_WIDTHS = [12, 22, 36]
 /** Font size, in thousandths of the frame height */
