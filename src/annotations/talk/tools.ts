@@ -22,6 +22,7 @@ export const DEFAULT_COLORS: Partial<Record<AnTool, string>> = {
 	dashed: '#e53935',
 	rect: '#e53935',
 	triangle: '#e53935',
+	diamond: '#e53935',
 	ellipse: '#e53935',
 	text: '#e53935',
 }
@@ -31,6 +32,34 @@ export const DEFAULT_COLORS: Partial<Record<AnTool, string>> = {
  * @return Whether its colour can be picked
  */
 export const hasColor = (tool: ToolbarTool): tool is Exclude<AnTool, 'laser'> => tool in DEFAULT_COLORS
+
+/**
+ * A letter for each tool, picked by the key's place (event.code), so they work in any keyboard
+ * layout. Mostly as in Excalidraw (Nextcloud Whiteboard). Talk's own keys in a call, M, V, F, C
+ * and Space, are left to Talk; R is taken from raising the hand while drawing, as in Excalidraw.
+ */
+export const TOOL_KEYS: Partial<Record<ToolbarTool, string>> = {
+	move: 'S',
+	pen: 'P',
+	marker: 'H',
+	arrow: 'A',
+	line: 'L',
+	rect: 'R',
+	diamond: 'D',
+	ellipse: 'O',
+	text: 'T',
+	eraser: 'E',
+	laser: 'K',
+}
+
+/**
+ * @param code - KeyboardEvent.code
+ * @return The tool of that key, if any
+ */
+export function toolOfKey(code: string): ToolbarTool | undefined {
+	const letter = /^Key([A-Z])$/.exec(code)?.[1]
+	return letter ? (Object.keys(TOOL_KEYS) as ToolbarTool[]).find((tool) => TOOL_KEYS[tool] === letter) : undefined
+}
 
 /** Width of a line, in thousandths of the frame height, for thin, medium and thick */
 export const LINE_WIDTHS = [3, 6, 12]

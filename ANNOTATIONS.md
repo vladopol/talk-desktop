@@ -5,7 +5,7 @@
 
 # Drawing over a screen share
 
-**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-12 built and tested, build-an-13 (hardening, dashed line, triangle) not yet.**
+**Status: prototype on branch `feat/annotations`; build-an-1 to build-an-3 tried in calls, build-an-4 to build-an-12 built and tested, build-an-13 (hardening, dashed line, triangle) not yet; diamond, Whiteboard's laser icon and cursor, tool keys not built yet.**
 Like everything in [CUSTOM-BUILD.md](CUSTOM-BUILD.md), this is specific to the fork.
 
 ## Contents
@@ -248,7 +248,16 @@ The largest stroke as JSON is about 40 KiB, under the 64 KiB limit of the signal
 - **Shortcuts while the drawing mode is on:**
   - Ctrl/Cmd+Z: undo;
   - Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y: redo;
-  - Esc: back to the cursor.
+  - Esc: back to the cursor;
+  - a letter for each tool, mostly as in Excalidraw (Nextcloud Whiteboard): S move, P pen,
+    H highlighter, A arrow, L line, R rectangle, D diamond, O ellipse, T text, E eraser, K laser.
+    Dashed line and triangle have none. Keys are matched by their place (`event.code`), so they
+    work in the Russian layout too, and are shown in the buttons' tooltips. Talk's own keys in a
+    call (M microphone, V camera, F full screen, C chat, Space push to talk) are not used and
+    stay Talk's; R is taken from raising the hand while the drawing mode is on, as in Excalidraw
+    (the handler listens in the capture phase and stops the event only for a tool key). While
+    the remote control layer has the keyboard focus the keys go to the presenter's computer
+    instead, as before.
 - **Talk's own zoom.** While drawing, Talk's zoom and pan of the share is paused and its bottom
   bar over the video is hidden, through the same `setControlled` as the remote control.
 
@@ -267,10 +276,10 @@ colour and thickness are kept in `localStorage`.
 | Move | Pick a stroke of anyone (a dashed frame, shown to the mover only) and drag it; Delete or Backspace removes it. The options of the button open with it and change the picked stroke's colour and thickness |
 | Pen | Pen or highlighter |
 | Arrow | Arrow, line or dashed line |
-| Shapes | Rectangle, ellipse or triangle. The triangle's top is in the middle of the side where the drag starts: dragged upwards, it points down |
+| Shapes | Rectangle, diamond, ellipse or triangle. The diamond's corners are in the middle of the sides of the rectangle dragged. The triangle's top is in the middle of the side where the drag starts: dragged upwards, it points down |
 | Text | Click, type; Enter starts a new line, Ctrl/Cmd+Enter or a click beside it places the text, Esc cancels. The field grows to the right as typed, one line high until Enter, up to the frame's right edge; there it scrolls, it does not wrap |
 | Eraser | Click or drag over strokes |
-| Laser | Glowing line that thins and fades from its tail: each point lives 1 s, so it trails the pointer |
+| Laser | Glowing line that thins and fades from its tail: each point lives 1 s, so it trails the pointer. Icon and mouse cursor are Excalidraw's (MIT), as in Nextcloud Whiteboard; the cursor has its white back, the shared screen may be dark |
 | Undo, Redo | |
 | Erase everything | |
 | Close | Leave the drawing mode |
@@ -635,6 +644,9 @@ compositor over a fake signaling (session scratchpad `antest/`, `logic.test.ts` 
   and before this version it dropped a whole part of the scene with one in it; from this version
   on a part of the scene loses only the strokes it does not know. Everyone drawing needs this
   build.
+- **Diamond** in Shapes: new kind `diamond`, added at the end of `TOOLS`; older builds drop such
+  a stroke only (see above). **Laser** with Excalidraw's icon and cursor, named just "Laser
+  pointer". **Tool keys**, see Shortcuts.
 - **Tool options closed on a click beside them** again: the options' ref sat inside `v-for` and
   was a list, so the check threw.
 

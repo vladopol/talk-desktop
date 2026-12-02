@@ -15,7 +15,7 @@ import AnnotationToolbar from './AnnotationToolbar.vue'
 import { LIMITS, PATH_TOOLS, TOOLS } from '../protocol.ts'
 import { LayeredPainter, paintStroke, strokeBounds, strokeKey, TEXT_LINE_HEIGHT } from '../scene.ts'
 import { ECHO_LIMIT, echoPart, FALLBACK_DELAY, isNewerThanVideo, sameStroke, ShapeCovers, shownIndex } from './echo.ts'
-import { COLORS, DEFAULT_COLORS, hasColor, LASER_COLOR, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES } from './tools.ts'
+import { COLORS, DEFAULT_COLORS, hasColor, LASER_COLOR, LINE_WIDTHS, MARKER_WIDTHS, TEXT_SIZES, toolOfKey } from './tools.ts'
 import { VideoSync } from './videoSync.ts'
 
 /*
@@ -489,7 +489,9 @@ const textStyle = computed(() => {
 })
 
 /**
- * Shortcuts while drawing: undo, redo, and Escape back to the cursor
+ * Shortcuts while drawing: undo, redo, Escape back to the cursor, and a letter for each tool
+ * (TOOL_KEYS). Listened to before Talk's own keys, so that R picks the rectangle instead of
+ * raising the hand; Talk's other keys are not used here and stay Talk's.
  *
  * @param event - keydown anywhere in the window
  */
@@ -499,7 +501,18 @@ function onKeyDown(event: KeyboardEvent) {
 		return
 	}
 	const mod = event.ctrlKey || event.metaKey
-	if (mod && event.code === 'KeyZ') {
+	const keyTool = mod || event.altKey || event.shiftKey ? undefined : toolOfKey(event.code)
+	if (keyTool) {
+		event.preventDefault()
+		event.stopPropagation()
+		if (!event.repeat && keyTool !== tool.value) {
+			// As a click on another tool: a text being typed is kept, see commitText
+			if (textInput.value) {
+				commitText()
+			}
+			tool.value = keyTool
+		}
+	} else if (mod && event.code === 'KeyZ') {
 		event.preventDefault()
 		if (event.shiftKey) {
 			props.viewer.redo()
@@ -834,7 +847,7 @@ onMounted(() => {
 	if (root.value) {
 		resizeObserver.observe(root.value)
 	}
-	window.addEventListener('keydown', onKeyDown)
+	window.addEventListener('keydown', onKeyDown, true)
 })
 
 onBeforeUnmount(() => {
@@ -848,7 +861,7 @@ onBeforeUnmount(() => {
 	if (controlsTimer !== null) {
 		window.clearInterval(controlsTimer)
 	}
-	window.removeEventListener('keydown', onKeyDown)
+	window.removeEventListener('keydown', onKeyDown, true)
 	if (frameRequest !== null) {
 		cancelAnimationFrame(frameRequest)
 	}
@@ -861,6 +874,16 @@ onBeforeUnmount(() => {
 })
 
 const cursorClass = computed(() => `annotation-layer__surface--${tool.value}`)
+
+/*
+ * The laser's cursor of Excalidraw (MIT), as in Nextcloud Whiteboard, with its white back: the
+ * shared screen may be dark. The point is the middle of its sparks.
+ */
+const LASER_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg viewBox="0 0 24 24" stroke-width="1" width="28" height="28" xmlns="http://www.w3.org/2000/svg">'
+	+ '<path d="M6.164 11.755a5.314 5.314 0 0 1-4.932-5.298 5.314 5.314 0 0 1 5.311-5.311 5.314 5.314 0 0 1 5.307 5.113l8.773 8.773a3.322 3.322 0 0 1 0 4.696l-.895.895a3.322 3.322 0 0 1-4.696 0l-8.868-8.868Z" style="fill:#fff"/>'
+	+ '<path stroke="#1b1b1f" fill="#fff" d="m7.868 11.113 7.773 7.774a2.359 2.359 0 0 0 1.667.691 2.368 2.368 0 0 0 2.357-2.358c0-.625-.248-1.225-.69-1.667L11.201 7.78 9.558 9.469l-1.69 1.643v.001Zm10.273 3.606-3.333 3.333m-3.25-6.583 2 2m-7-7 3 3M3.664 3.625l1 1M2.529 6.922l1.407-.144m5.735-2.932-1.118.866M4.285 9.823l.758-1.194m1.863-6.207-.13 1.408"/>'
+	+ '</svg>')}") 8 8, crosshair`
+const surfaceStyle = computed(() => tool.value === 'laser' ? { cursor: LASER_CURSOR } : undefined)
 </script>
 
 <template>
@@ -871,6 +894,7 @@ const cursorClass = computed(() => `annotation-layer__surface--${tool.value}`)
 			v-if="drawing && tool !== 'cursor'"
 			class="annotation-layer__surface"
 			:class="cursorClass"
+			:style="surfaceStyle"
 			@pointerdown="onPointerDown"
 			@pointermove="onPointerMove"
 			@pointerup="onPointerUp"
