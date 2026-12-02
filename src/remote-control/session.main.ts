@@ -178,6 +178,19 @@ async function resolveSource(sourceId: string): Promise<ControlledSource | null>
 }
 
 /**
+ * Where a shared source is on the screen, for drawing over it (see ANNOTATIONS.md)
+ *
+ * @param sourceId - The sourceId being shared
+ * @return Get the rectangle the frame maps onto, in OS coordinates, or null when it is not
+ *   resolvable on this OS
+ */
+export async function getSourceRectGetter(sourceId: string): Promise<(() => OsRect | null) | null> {
+	const source = await resolveSource(sourceId)
+	const sourceInjector = source && await getInjector()
+	return source && sourceInjector ? () => sourceInjector.sourceRect(source) : null
+}
+
+/**
  * Describe the source for the consent window
  *
  * @param source - The source

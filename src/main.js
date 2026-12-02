@@ -7,6 +7,8 @@ const { app, ipcMain, desktopCapturer, nativeImage, systemPreferences, shell, se
 const { default: mri } = require('mri')
 const { spawn } = require('node:child_process')
 const path = require('node:path')
+const { preferXWayland } = require('./annotations/linux.main.ts')
+const { setupAnnotationsOverlay } = require('./annotations/overlay.main.ts')
 const { setupMenu } = require('./app/app.menu.js')
 const { loadAppConfig, getAppConfig, setAppConfig } = require('./app/AppConfig.ts')
 const { appData } = require('./app/AppData.js')
@@ -43,6 +45,11 @@ const argv = mri(process.argv.slice(app.isPackaged ? 1 : 2))
 const APP_NAME = process.env.NODE_ENV !== 'development' ? path.parse(app.getPath('exe')).name : 'Nextcloud Talk (dev)'
 app.setName(APP_NAME)
 app.setPath('userData', path.join(app.getPath('appData'), app.getName()))
+// Linux in a Wayland session: run under XWayland, so that the window with the strokes can be over
+// the shared screen (see ANNOTATIONS.md, "The presenter's screen")
+if (BUILD_CONFIG.annotations !== false) {
+	preferXWayland()
+}
 if (isWindows && process.env.NODE_ENV === 'production') {
 	if (isSquirrel) {
 		// Squirrel.Windows sets the AppUserModelId in the following way
@@ -251,6 +258,9 @@ let isInWindowRelaunch = false
 app.whenReady().then(async () => {
 	// Remote control during screen sharing, see REMOTE-CONTROL.md
 	setupRemoteControl()
+	if (BUILD_CONFIG.annotations !== false) {
+		setupAnnotationsOverlay()
+	}
 
 	await loadAppConfig()
 	await runMigrations()

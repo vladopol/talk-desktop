@@ -115,6 +115,47 @@ const TALK_DESKTOP = {
 	 */
 	setScreenshareIndicator: (sourceId) => ipcRenderer.send('app:setScreenshareIndicator', sourceId),
 	/**
+	 * Drawing over a screen share, see ANNOTATIONS.md: the strokes over the presenter's own
+	 * screen, in a window of their own
+	 */
+	annotations: {
+		/**
+		 * @param {string|null} sourceId - The sourceId being shared, or null
+		 * @param {{ width: number, height: number }|null} [size] - The size of the captured frames
+		 */
+		share: (sourceId, size = null) => ipcRenderer.send('annotations:share', sourceId, size),
+		/** @param {object} change - A change of the strokes */
+		change: (change) => ipcRenderer.send('annotations:change', change),
+		/**
+		 * The Talk window that shares: turn drawing over the own screen on or off
+		 *
+		 * @param {boolean} on - On or off
+		 * @param {string} sessionId - The own signaling session id: the author of the strokes
+		 */
+		drawOwn: (on, sessionId) => ipcRenderer.send('annotations:drawOwn', on, sessionId),
+		/** @param {object} payload - The Talk window that shares: a message to the drawing in the window over the screen */
+		toOverlay: (payload) => ipcRenderer.send('annotations:toOverlay', payload),
+		/** @param {object} payload - The window over the screen: a message from the drawing to the Talk window */
+		fromOverlay: (payload) => ipcRenderer.send('annotations:fromOverlay', payload),
+		/** @param {boolean} wanted - The window over the screen: whether it takes the mouse, or lets it through */
+		pointer: (wanted) => ipcRenderer.send('annotations:pointer', wanted),
+		/** @param {{ x: number, y: number, width: number, height: number }[]} rects - The window over the screen: where its toolbar is */
+		controls: (rects) => ipcRenderer.send('annotations:controls', rects),
+		/**
+		 * Subscribe to an event of the window over the screen
+		 *
+		 * @param {'scene'|'change'|'draw'|'message'|'ownDrawing'|'fromOverlay'|'overlayAvailable'} name - Event
+		 * @param {(...args: unknown[]) => void} callback - Called with the event arguments
+		 * @return {() => void} Unsubscribe
+		 */
+		on: (name, callback) => {
+			const channel = 'annotations:' + name
+			const handler = (event, ...args) => callback(...args)
+			ipcRenderer.on(channel, handler)
+			return () => ipcRenderer.removeListener(channel, handler)
+		},
+	},
+	/**
 	 * Remote control during screen sharing, see REMOTE-CONTROL.md.
 	 * A narrow API: the main process keeps the session and re-checks everything sent here.
 	 */

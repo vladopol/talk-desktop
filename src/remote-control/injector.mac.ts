@@ -8,6 +8,7 @@ import type { ControlledSource, HitResult, Injector, KeyTargetResult, LeaveEleva
 import type { NativeKey } from './keymap.ts'
 
 import { clipboard, screen, systemPreferences } from 'electron'
+import { passThroughWindowIds } from '../app/passThroughWindows.ts'
 
 // See REMOTE-CONTROL.md, "Injecting input into the OS" - "macOS"
 const kCGEventSourceStatePrivate = -1
@@ -212,7 +213,7 @@ export class MacInjector implements Injector {
 				continue
 			}
 			if (window.pid === process.pid) {
-				if (Math.min(window.bounds.width, window.bounds.height) <= INDICATOR_STRIP_MAX) {
+				if (Math.min(window.bounds.width, window.bounds.height) <= INDICATOR_STRIP_MAX || passThroughWindowIds.has(window.id)) {
 					continue
 				}
 				return 'own-window'

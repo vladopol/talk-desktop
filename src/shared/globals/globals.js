@@ -4,10 +4,12 @@
  */
 
 import { translate, translatePlural } from '@nextcloud/l10n'
+import { annotations } from '../../annotations/talk/index.ts'
 import { appData } from '../../app/AppData.js'
 import { remoteControl } from '../../remote-control/talk/index.ts'
 import { getDesktopMediaSource } from '../../talk/renderer/screensharing/screensharing.module.ts'
 import { BUILD_CONFIG } from '../build.config.ts'
+import { combineCallModules } from '../callModules.ts'
 import { dialogs } from './OC/dialogs.js'
 import { MimeTypeList } from './OC/mimetype.js'
 
@@ -93,9 +95,13 @@ const OCA = {
 	Talk: {
 		Desktop: {
 			getDesktopMediaSource,
-			// Remote control during screen sharing, see REMOTE-CONTROL.md. Left out when the
-			// build disables it, and Talk then shows nothing of it.
-			remoteControl: BUILD_CONFIG.remoteControl !== false ? remoteControl : undefined,
+			// The connector of Talk's call view. Remote control during screen sharing, see
+			// REMOTE-CONTROL.md, and drawing over a screen share, see ANNOTATIONS.md. A module
+			// the build disables is left out, and Talk then shows nothing of it.
+			remoteControl: combineCallModules([
+				BUILD_CONFIG.remoteControl !== false ? remoteControl : undefined,
+				BUILD_CONFIG.annotations !== false ? annotations : undefined,
+			]),
 		},
 	},
 }

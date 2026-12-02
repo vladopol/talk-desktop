@@ -480,9 +480,10 @@ module.exports = {
 					// IPC is required for x11 performance
 					'--share=ipc',
 
-					// Wayland rendering with x11 only as a fallback
+					// Wayland and X11 both: in a Wayland session the app runs under XWayland, so that the
+					// window with the strokes can be over the shared screen (see ANNOTATIONS.md)
 					'--socket=wayland',
-					'--socket=fallback-x11',
+					'--socket=x11',
 
 					// Audio input/output
 					'--socket=pulseaudio',
@@ -673,6 +674,14 @@ module.exports = {
 							name: 'talk_desktop__window_remote_control',
 							html: './src/remote-control/renderer/remoteControl.html',
 							js: './src/remote-control/renderer/remoteControl.main.ts',
+							preload: {
+								js: './src/preload.js',
+							},
+						},
+						{
+							name: 'talk_desktop__window_annotations',
+							html: './src/annotations/renderer/annotations.html',
+							js: './src/annotations/renderer/annotations.main.ts',
 							preload: {
 								js: './src/preload.js',
 							},

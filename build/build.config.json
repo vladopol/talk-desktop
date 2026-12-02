@@ -3,6 +3,7 @@
 	"domain": null,
 	"enforceDomain": false,
 	"remoteControl": true,
+	"annotations": true,
 	"brandColor": "#0082C9",
 	"brandGradient": "linear-gradient(40deg, #0082c9 0%, #1cafff 100%)",
 	"brandFontColor": "#FFFFFF",

@@ -47,6 +47,13 @@ export type BuildConfigFile = {
 	remoteControl: boolean
 
 	/**
+	 * Whether the participants of a call can draw over a screen share. See ANNOTATIONS.md.
+	 * false removes the feature from the build entirely.
+	 * Default: true
+	 */
+	annotations: boolean
+
+	/**
 	 * Brand color.
 	 * Used in icons generation, installers and the splash screen.
 	 * Default: '#0082C9'

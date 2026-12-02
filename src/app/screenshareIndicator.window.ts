@@ -74,7 +74,7 @@ function getAffinityApi(): AffinityApi | null {
  *
  * @param window - A border strip, shown
  */
-function excludeFromCaptureOnWindows(window: BrowserWindow) {
+export function excludeFromCaptureOnWindows(window: BrowserWindow) {
 	const api = isWindows ? getAffinityApi() : null
 	if (!api || window.isDestroyed()) {
 		return
