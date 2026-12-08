@@ -5,7 +5,7 @@
 
 import type { NativeImage } from 'electron'
 
-import { nativeImage } from 'electron'
+import { nativeImage, nativeTheme } from 'electron'
 
 type Point = [number, number]
 
@@ -14,7 +14,6 @@ type Color = [number, number, number, number]
 
 const RED: Color = [37, 39, 219, 255]
 const WHITE: Color = [255, 255, 255, 255]
-const BLACK: Color = [0, 0, 0, 255]
 
 const GLYPH_WIDTH = 6
 const GLYPH_HEIGHT = 10
@@ -55,37 +54,9 @@ export function formatUnreadCount(count: number) {
 }
 
 /**
- * Draw a dot in the top right corner of the image, separated from the icon by a transparent gap.
- * A template image (monochrome icon on macOS) gets a dot of its own color, others a red one.
- *
- * @param image - The icon
- * @return A copy of the icon with the dot
- */
-export function drawUnreadDot(image: NativeImage) {
-	const isTemplate = process.platform === 'darwin' && image.isTemplateImage()
-
-	const result = mapRepresentations(image, (bitmap, width, height) => {
-		const size = Math.min(width, height)
-		const radius = size * 0.2
-		drawBadge(bitmap, width, {
-			x: width - 2 * radius,
-			y: 0,
-			width: 2 * radius,
-			height: 2 * radius,
-			gap: size * 0.08,
-			color: isTemplate ? BLACK : RED,
-		})
-	})
-
-	if (isTemplate) {
-		result.setTemplateImage(true)
-	}
-
-	return result
-}
-
-/**
- * Draw a red counter in the bottom right corner of the image, separated from the icon by a transparent gap
+ * Draw a red counter in the bottom right corner of the image, separated from the icon by a transparent gap.
+ * A template image (monochrome icon on macOS) is recoloured by the system as a whole, the red included,
+ * so it is turned into a regular image in the menu bar colour of the current appearance.
  *
  * @param image - The icon
  * @param count - Number of unread conversations
@@ -93,8 +64,14 @@ export function drawUnreadDot(image: NativeImage) {
  */
 export function drawUnreadCount(image: NativeImage, count: number) {
 	const text = formatUnreadCount(count)
+	const tint: Color | null = process.platform === 'darwin' && image.isTemplateImage()
+		? (nativeTheme.shouldUseDarkColors ? [255, 255, 255, 255] : [0, 0, 0, 180])
+		: null
 
 	return mapRepresentations(image, (bitmap, width, height) => {
+		if (tint) {
+			tintBitmap(bitmap, tint)
+		}
 		const size = Math.min(width, height)
 		const badgeHeight = Math.round(size * 0.62)
 		const badgeWidth = Math.min(width, Math.max(badgeHeight, Math.round(getTextWidth(text, badgeHeight * 0.6) + badgeHeight * 0.5)))
@@ -149,6 +126,21 @@ function mapRepresentations(image: NativeImage, draw: (bitmap: Buffer, width: nu
 	}
 
 	return result
+}
+
+/**
+ * Paint every pixel of a premultiplied BGRA bitmap in the colour, keeping its coverage
+ *
+ * @param bitmap - The bitmap
+ * @param color - The colour
+ */
+function tintBitmap(bitmap: Buffer, color: Color) {
+	for (let offset = 0; offset < bitmap.length; offset += 4) {
+		const alpha = bitmap[offset + 3]! / 255
+		for (let channel = 0; channel < 4; channel++) {
+			bitmap[offset + channel] = Math.round(color[channel]! * alpha * color[3] / 255)
+		}
+	}
 }
 
 /**
