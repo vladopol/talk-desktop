@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-const { app, ipcMain, desktopCapturer, systemPreferences, shell, session } = require('electron')
+const { app, BrowserWindow, ipcMain, desktopCapturer, systemPreferences, shell, session } = require('electron')
 const { default: mri } = require('mri')
 const { spawn } = require('node:child_process')
 const path = require('node:path')
 const { setupMenu } = require('./app/app.menu.js')
-const { setTrayUnreadCount } = require('./app/app.tray.js')
+const { setTrayUnreadCount, setTaskbarUnreadCount } = require('./app/app.tray.js')
 const { loadAppConfig, getAppConfig, setAppConfig } = require('./app/AppConfig.ts')
 const { appData } = require('./app/AppData.js')
 const { registerAppProtocolHandler } = require('./app/appProtocol.ts')
@@ -78,6 +78,10 @@ ipcMain.handle('app:enableWebRequestInterceptor', (event, ...args) => enableWebR
 ipcMain.handle('app:disableWebRequestInterceptor', (event, ...args) => disableWebRequestInterceptor(...args))
 ipcMain.handle('app:setBadgeCount', async (event, count) => {
 	setTrayUnreadCount(count)
+	if (isWindows) {
+		// No app badge on Windows, a counter is shown over the taskbar button instead
+		setTaskbarUnreadCount(BrowserWindow.fromWebContents(event.sender), count)
+	}
 	return app.setBadgeCount(count)
 })
 ipcMain.on('app:relaunch', () => relaunchApp())
@@ -293,6 +297,7 @@ app.whenReady().then(async () => {
 			await mainWindow.webContents.session.clearStorageData()
 			await mainWindow.webContents.session.clearCache()
 			app.setBadgeCount(0)
+			setTrayUnreadCount(0)
 			const authenticationWindow = createAuthenticationWindow()
 			createMainWindow = createAuthenticationWindow
 			onReadyToShow(authenticationWindow, () => authenticationWindow.show())
