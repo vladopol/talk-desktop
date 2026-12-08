@@ -3,11 +3,10 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-const { app, Tray, Menu, nativeImage, screen } = require('electron')
+const { app, Tray, Menu, nativeImage, nativeTheme, screen } = require('electron')
 const path = require('node:path')
 const { getTrayIcon } = require('../shared/icons.utils.js')
-const { isLinux } = require('./system.utils.ts')
-const { createUnreadOverlay, drawUnreadCount, drawUnreadDot, formatUnreadCount } = require('./unreadBadge.ts')
+const { createUnreadOverlay, drawUnreadCount, formatUnreadCount } = require('./unreadBadge.ts')
 
 let isAppQuitting = false
 
@@ -77,21 +76,20 @@ function setTrayUnreadCount(count) {
 }
 
 /**
- * Get the tray icon with the unread badge:
- * a counter on Linux, where the launcher often has no badge of its own,
- * a dot elsewhere, where the Dock or the taskbar button shows the counter
+ * Get the tray icon with the unread counter
  *
  * @return {import('electron').NativeImage}
  */
 function getTrayIconWithBadge() {
-	if (unreadCount <= 0) {
-		return trayIcon
-	}
-	if (isLinux) {
-		return drawUnreadCount(trayIcon, unreadCount)
-	}
-	return drawUnreadDot(trayIcon)
+	return unreadCount > 0 ? drawUnreadCount(trayIcon, unreadCount) : trayIcon
 }
+
+// The counter on the macOS menu bar icon is drawn in the colour of the current appearance
+nativeTheme.on('updated', () => {
+	if (unreadCount > 0) {
+		tray?.setImage(getTrayIconWithBadge())
+	}
+})
 
 /**
  * Show the unread counter over the window's taskbar button on Windows
