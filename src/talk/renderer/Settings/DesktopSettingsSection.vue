@@ -73,7 +73,7 @@ const remoteControlAvailable = BUILD_CONFIG.remoteControl !== false && (isWindow
 const allowRemoteControl = useAppConfigValue('allowRemoteControl')
 const remoteControlClipboard = useAppConfigValue('remoteControlClipboard')
 const remoteControlDescription = isMac
-	? t('talk_desktop', 'You confirm every time. Needs the Accessibility permission; after installing a new version of the app, remove it in System Settings → Privacy & Security → Accessibility and add it again.')
+	? t('talk_desktop', 'You confirm every time. Needs the Accessibility permission (System Settings → Privacy & Security → Accessibility, on macOS 27 Device Control and Data Access); after installing a new version of the app, remove the app there with − and add it again with +, then restart it.')
 	: t('talk_desktop', 'You confirm every time')
 </script>
 

@@ -214,7 +214,7 @@
     "Allow giving control of a shared screen" : "Разрешать передавать управление демонстрируемым экраном",
     "Shared clipboard (text) while controlled" : "Общий буфер обмена (текст) во время управления",
     "You confirm every time" : "Каждый раз нужно ваше подтверждение",
-    "You confirm every time. Needs the Accessibility permission; after installing a new version of the app, remove it in System Settings → Privacy & Security → Accessibility and add it again." : "Каждый раз нужно ваше подтверждение. Требуется разрешение «Универсальный доступ»: после установки новой версии приложения удалите его в Системных настройках → Конфиденциальность и безопасность → Универсальный доступ и добавьте снова.",
+    "You confirm every time. Needs the Accessibility permission (System Settings → Privacy & Security → Accessibility, on macOS 27 Device Control and Data Access); after installing a new version of the app, remove the app there with − and add it again with +, then restart it." : "Каждый раз нужно ваше подтверждение. Требуется разрешение «Универсальный доступ» (Системные настройки → Конфиденциальность и безопасность → Универсальный доступ, в macOS 27 — «Device Control and Data Access»): после установки новой версии приложения удалите его там кнопкой «−», добавьте снова кнопкой «+» и перезапустите приложение.",
     "Cursor" : "Курсор",
     "Pen" : "Карандаш",
     "Highlighter" : "Маркер",
