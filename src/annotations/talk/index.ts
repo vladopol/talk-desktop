@@ -15,6 +15,7 @@ import type { AnPeer } from './viewer.ts'
 
 import { getCurrentUser } from '@nextcloud/auth'
 import { createApp, reactive, shallowRef } from 'vue'
+import { withResolvers } from '../../remote-control/talk/withResolvers.ts'
 import { AN_TYPE, AN_VERSION, parseAnMessage } from '../protocol.ts'
 import { Scene } from '../scene.ts'
 import { AnnotationCapture } from './capture.ts'
@@ -35,7 +36,7 @@ type Connection = {
 }
 
 let connection: Connection | null = null
-const connectionReady = Promise.withResolvers<void>()
+const connectionReady = withResolvers<void>()
 
 /** Whether there is a window over the shared screen to draw in, see overlay.main.ts */
 let overlayAvailable = false
@@ -66,7 +67,7 @@ function drawOwn(on: boolean) {
 	if (!connection || (on && !ownScreen.available)) {
 		return
 	}
-	const api = window.TALK_DESKTOP.annotations
+	const api = window.TALK_DESKTOP?.annotations
 	if (overlayAvailable) {
 		api?.drawOwn(on, connection.viewer.sessionId)
 		return
@@ -94,7 +95,7 @@ function drawOwn(on: boolean) {
  */
 export function setupAnnotationCapture() {
 	capture.install()
-	const api = window.TALK_DESKTOP.annotations
+	const api = window.TALK_DESKTOP?.annotations
 	// The window with the strokes over the own screen follows the share
 	capture.onSharingChange((sharing) => {
 		api?.share(capture.sourceId, capture.captureSize)
@@ -135,7 +136,7 @@ function attach(options: AttachOptions) {
 	const channel = new Channel(signaling)
 	const peers = reactive(new Map<string, AnPeer>())
 	const host = new Host(channel, callParticipantCollection, capture, (payload) => {
-		window.TALK_DESKTOP.annotations?.toOverlay(payload)
+		window.TALK_DESKTOP?.annotations?.toOverlay(payload)
 		for (const listener of localListeners) {
 			listener(payload)
 		}

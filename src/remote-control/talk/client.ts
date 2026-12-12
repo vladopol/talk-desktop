@@ -13,6 +13,7 @@ import type { Channel, Peer } from './channel.ts'
 
 import { reactive } from 'vue'
 import { LIMITS, splitClipboardText } from '../protocol.ts'
+import { getRcPlatform } from './platform.ts'
 
 export type ControlStatus = 'idle' | 'requesting' | 'active' | 'paused' | 'blocked' | 'lost'
 
@@ -84,9 +85,9 @@ export class Client {
 		private readonly ownOs: RcOs,
 	) {
 		this.unsubscribe.push(this.channel.listen((from, _fromUserId, message) => this.handle(from, message)))
-		this.unsubscribe.push(window.TALK_DESKTOP.remoteControl.on('capturedKey', (code: string, down: boolean) => this.sendKey(code, down)))
-		this.unsubscribe.push(window.TALK_DESKTOP.remoteControl.on('capturedPaste', (text: string) => this.sendClipboard(text)))
-		this.unsubscribe.push(window.TALK_DESKTOP.remoteControl.on('hostSession', (hostSession: unknown) => {
+		this.unsubscribe.push(getRcPlatform().on('capturedKey', (code: string, down: boolean) => this.sendKey(code, down)))
+		this.unsubscribe.push(getRcPlatform().on('capturedPaste', (text: string) => this.sendClipboard(text)))
+		this.unsubscribe.push(getRcPlatform().on('hostSession', (hostSession: unknown) => {
 			this.beingControlled = !!hostSession
 			this.updateBusy()
 			if (this.beingControlled) {
@@ -395,11 +396,11 @@ export class Client {
 	private updateCapture() {
 		const session = this.session
 		if (!session || this.view.presenter !== session.presenter || !this.focused) {
-			window.TALK_DESKTOP.remoteControl.capture(null)
+			getRcPlatform().capture(null)
 			return
 		}
 		const state = this.state(session.presenter)
-		window.TALK_DESKTOP.remoteControl.capture({ presenterOs: state.os ?? 'win', mapModifiers: state.mapModifiers, clipboard: state.clipboard })
+		getRcPlatform().capture({ presenterOs: state.os ?? 'win', mapModifiers: state.mapModifiers, clipboard: state.clipboard })
 	}
 
 	private start(presenter: string, message: Extract<RcMessage, { op: 'accept' }>) {
@@ -434,7 +435,7 @@ export class Client {
 			}
 			Object.assign(this.state(session.presenter), { status: 'idle', why })
 		}
-		window.TALK_DESKTOP.remoteControl.capture(null)
+		getRcPlatform().capture(null)
 	}
 
 	private clearRequestTimer() {
@@ -551,7 +552,7 @@ export class Client {
 		session.incoming = null
 		const text = incoming.parts.join('')
 		session.sharedClipboard = normalizeClipboardText(text)
-		window.TALK_DESKTOP.remoteControl.writeClipboard(text)
+		getRcPlatform().writeClipboard(text)
 		const state = this.state(session.presenter)
 		state.clipboardIn = text.length
 		window.setTimeout(() => {

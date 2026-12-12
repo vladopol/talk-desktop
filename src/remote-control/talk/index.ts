@@ -11,10 +11,13 @@
 import type { RcOs } from '../protocol.ts'
 import type { AttachOptions, Peer, SpreedParticipant } from './channel.ts'
 
+import { getCurrentUser } from '@nextcloud/auth'
 import { createApp, reactive, shallowRef } from 'vue'
 import { Channel } from './channel.ts'
 import { Client } from './client.ts'
 import { Host } from './host.ts'
+import { getRcPlatform, isBrowser } from './platform.ts'
+import { withResolvers } from './withResolvers.ts'
 
 export type MountScreenOptions = {
 	/** The container of the screen share, the layer is mounted into it */
@@ -30,7 +33,8 @@ type Connection = {
 	options: AttachOptions
 	channel: Channel
 	peers: Map<string, Peer>
-	host: Host
+	/** The presenter's side, not in a browser */
+	host: Host | null
 	client: Client
 	helloSent: Set<string>
 	dispose: () => void
@@ -38,14 +42,18 @@ type Connection = {
 
 let connection: Connection | null = null
 /** Resolved once the module is attached to the call's signaling */
-const connectionReady = Promise.withResolvers<void>()
+const connectionReady = withResolvers<void>()
 let ownOs: RcOs | null = null
 
 /**
  * The roles this client announces: every desktop client can control and give control; whether
- * the current share can actually be controlled is announced separately in cap
+ * the current share can actually be controlled is announced separately in cap. A browser can
+ * only control, and only for a logged-in user: the presenter takes requests from users only.
  */
 function getRoles(): ('host' | 'ctl')[] {
+	if (isBrowser) {
+		return getCurrentUser() ? ['ctl'] : []
+	}
 	// On Linux the presenter needs X11; on Wayland the capability says why not
 	return ['host', 'ctl']
 }
@@ -56,7 +64,7 @@ function getRoles(): ('host' | 'ctl')[] {
  * @param options - spreed's signaling, call participants and local media
  */
 async function attach(options: AttachOptions) {
-	ownOs ??= (await window.TALK_DESKTOP.remoteControl.capability() as { os: RcOs }).os
+	ownOs ??= (await getRcPlatform().capability() as { os: RcOs }).os
 	if (connection?.options.signaling === options.signaling) {
 		return
 	}
@@ -65,7 +73,7 @@ async function attach(options: AttachOptions) {
 	const { signaling, callParticipantCollection } = options
 	const channel = new Channel(signaling)
 	const peers = reactive(new Map<string, Peer>())
-	const host = new Host(channel, options, peers)
+	const host = isBrowser ? null : new Host(channel, options, peers)
 	const client = new Client(channel, peers, ownOs)
 	const helloSent = new Set<string>()
 	const call = { inCall: !!signaling.currentCallToken }
@@ -101,7 +109,7 @@ async function attach(options: AttachOptions) {
 	}
 	const onLeaveCall = () => {
 		call.inCall = false
-		window.TALK_DESKTOP.remoteControl.revoke('left-call')
+		getRcPlatform().revoke('left-call')
 		client.stop('left-call')
 		peers.clear()
 		pendingCaps.clear()
@@ -132,7 +140,7 @@ async function attach(options: AttachOptions) {
 				sendHello(from, true)
 			}
 			if (message.roles.includes('ctl')) {
-				host.sendCap(from)
+				host?.sendCap(from)
 			}
 		} else if (message.op === 'cap') {
 			const cap = { src: message.src, ok: message.ok, ...(message.why ? { why: message.why } : {}) }
@@ -167,7 +175,7 @@ async function attach(options: AttachOptions) {
 			signaling.off('leaveCall', onLeaveCall)
 			signaling.off('connect', onConnect)
 			client.destroy()
-			host.destroy()
+			host?.destroy()
 			channel.destroy()
 		},
 	}
@@ -204,6 +212,9 @@ function mountToolbarSlot(element: HTMLElement): () => void {
  * @return Unmount
  */
 function mountScreen(options: MountScreenOptions): () => void {
+	if (!getRoles().includes('ctl')) {
+		return () => {}
+	}
 	const element = options.container.appendChild(document.createElement('div'))
 	element.className = 'remote-control-mount'
 	let app: ReturnType<typeof createApp> | null = null
@@ -241,6 +252,9 @@ function mountScreen(options: MountScreenOptions): () => void {
  * @return Unmount
  */
 function mountCallButton(element: HTMLElement): () => void {
+	if (!getRoles().includes('ctl')) {
+		return () => {}
+	}
 	let app: ReturnType<typeof createApp> | null = null
 	let disposed = false
 

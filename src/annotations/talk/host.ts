@@ -126,7 +126,7 @@ export class Host {
 	 * @param change - What changed
 	 */
 	private toOverlay(change: SceneChange) {
-		window.TALK_DESKTOP.annotations?.change(change)
+		window.TALK_DESKTOP?.annotations?.change(change)
 	}
 
 	destroy() {
