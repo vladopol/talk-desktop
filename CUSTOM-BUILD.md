@@ -17,7 +17,7 @@ Everything here is specific to the fork. Nothing in this document applies to
 
 ## What is in the build
 
-Eight of the changes live in the desktop client, three in the built-in Talk (`spreed`),
+Eight of the changes live in the desktop client, four in the built-in Talk (`spreed`),
 which is bundled into the app at build time, and one, remote control, in both.
 
 | # | Change | Repository | Platforms |
@@ -34,6 +34,7 @@ which is bundled into the app at build time, and one, remote control, in both.
 | 10 | Text and Markdown documents, whiteboards and office documents open in the web browser, where they can be edited, also by the others in the conversation, instead of an empty black viewer or a read-only one: a file created from the "+" menu (since build-29; text and Markdown since build-32) and a click on a text or Markdown file in the chat (since build-32, the built-in viewer has no handler for them any more; code files are still shown in it) | talk-desktop | all |
 | 11 | Draw over a screen share: every participant draws, everyone sees the drawing, including the presenter, browser and phone participants ([ANNOTATIONS.md](ANNOTATIONS.md)) | talk-desktop | drawing: all; presenter's screen: Windows, macOS, Linux on X11 |
 | 12 | The unread counter outside the window, as in Telegram Desktop: before, it only reached the macOS Dock and the Unity/KDE launcher badge, so Windows and most Linux desktops showed nothing (since build-34). On every platform a red counter on the tray icon; besides, on Windows a red counter over the taskbar button, on macOS the Dock badge, on Linux the launcher badge where the desktop has one. On macOS the monochrome menu bar icon becomes a regular one while something is unread - white in the dark appearance, translucent black in the light one - since the system would recolour the red counter of a template icon. Above 99 the counter shows 99+ | talk-desktop | all |
+| 13 | A mention chip is no wider than its message: a long name, such as a conversation mentioned via `@all` by a bot, used to overflow the message bubble; now it ends with an ellipsis (since build-35; on the server's web interface since 12.12) | spreed | all |
 
 Change 4 has an end date: upstream closed the pull request because the viewer is to be
 replaced by `@nextcloud/viewer` ([spreed#19504](https://github.com/nextcloud/spreed/pull/19504)),
