@@ -11,9 +11,9 @@ const { preferXWayland } = require('./annotations/linux.main.ts')
 const { setupAnnotationsOverlay } = require('./annotations/overlay.main.ts')
 const { setupMenu } = require('./app/app.menu.js')
 const { setTrayUnreadCount, setTaskbarUnreadCount } = require('./app/app.tray.js')
-const { loadAppConfig, getAppConfig, setAppConfig } = require('./app/AppConfig.ts')
+const { loadAppConfig, getAppConfig, setAppConfig, getAppConfigFilePath } = require('./app/AppConfig.ts')
 const { appData } = require('./app/AppData.js')
-const { registerAppProtocolHandler } = require('./app/appProtocol.ts')
+const { getUserAgent, registerAppProtocolHandler } = require('./app/appProtocol.ts')
 const { verifyCertificate, promptCertificateTrust } = require('./app/certificate.service.ts')
 const { cli } = require('./app/cli.ts')
 const { openChromeWebRtcInternals } = require('./app/dev.utils.ts')
@@ -32,6 +32,7 @@ const { createCallboxWindow } = require('./callbox/callbox.window.ts')
 const { createHelpWindow } = require('./help/help.window.js')
 const { installVueDevtools } = require('./install-vue-devtools.js')
 const { setupRemoteControl } = require('./remote-control/session.main.ts')
+const { enableWindowsCaptureBorder } = require('./screensharing/screensharing.config.ts')
 const { BUILD_CONFIG } = require('./shared/build.config.ts')
 const { createTalkWindow } = require('./talk/talk.window.js')
 const { createUpgradeWindow } = require('./upgrade/upgrade.window.ts')
@@ -60,6 +61,14 @@ if (isWindows && process.env.NODE_ENV === 'production') {
 		app.setAppUserModelId(BUILD_CONFIG.winAppId)
 	}
 }
+
+// The system capture border of Windows (upstream #2086) stays off: the custom build outlines a
+// shared screen itself (change 7, screenshareIndicator.window.ts). Turn it on only if a share
+// turns out to have no border on Windows 11, see CUSTOM-BUILD.md
+// enableWindowsCaptureBorder()
+void enableWindowsCaptureBorder
+
+app.userAgentFallback = getUserAgent()
 
 /**
  * Handle creating/removing shortcuts on Windows when installing/uninstalling
@@ -97,6 +106,7 @@ ipcMain.handle('app:setBadgeCount', async (event, count) => {
 ipcMain.on('app:relaunch', () => relaunchApp())
 ipcMain.handle('app:config:get', (event, key) => getAppConfig(key))
 ipcMain.handle('app:config:set', (event, key, value) => setAppConfig(key, value))
+ipcMain.on('app:config:showInFolder', () => shell.showItemInFolder(getAppConfigFilePath()))
 ipcMain.on('app:grantUserGesturedPermission', (event, id) => {
 	return event.sender.executeJavaScript(`document.getElementById('${id}')?.click()`, true)
 })

@@ -21,7 +21,7 @@ let APP_CONFIG_FILE_PATH: string | null = null
  * - Linux: ~/.config/Nextcloud Talk/config.json (or $XDG_CONFIG_HOME)
  * - macOS: ~/Library/Application Support/Nextcloud Talk/config.json
  */
-function getAppConfigFilePath() {
+export function getAppConfigFilePath() {
 	if (!APP_CONFIG_FILE_PATH) {
 		APP_CONFIG_FILE_PATH = join(app.getPath('userData'), APP_CONFIG_FILE_NAME)
 	}
@@ -49,6 +49,11 @@ export type AppConfig = {
 	 * This config is to be extended with complete multi-account support.
 	 */
 	accounts?: string[]
+
+	/**
+	 * Directory of the last saved download, used as the default for the next save dialog
+	 */
+	lastDownloadDirectory?: string
 
 	// ----------------
 	// General settings
@@ -173,9 +178,14 @@ export type AppConfig = {
 	 */
 	secondarySpeakerDevice: string | null
 	/**
-	 * List of trusted certificate fingerprints on Linux
+	 * Untrusted certificates by host that the user approved to trust
 	 */
-	trustedFingerprints: string[]
+	trustedCertificates: {
+		[hostname: string]: {
+			/** Certificate's fingerprint */
+			fingerprint: string
+		}
+	}
 }
 
 export type AppConfigKey = keyof AppConfig
@@ -203,7 +213,7 @@ const defaultAppConfig: AppConfig = {
 	enableCallbox: 'respect-dnd',
 	secondarySpeaker: false,
 	secondarySpeakerDevice: null,
-	trustedFingerprints: [],
+	trustedCertificates: {},
 }
 
 /**

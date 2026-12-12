@@ -5,8 +5,9 @@
 
 import type { BrowserWindow } from 'electron'
 
-import { Notification, shell } from 'electron'
+import { app, Notification, shell } from 'electron'
 import path from 'node:path'
+import { getAppConfig, setAppConfig } from './AppConfig.ts'
 
 /**
  * Suggested filenames for download URLs.
@@ -70,26 +71,33 @@ export function applyDownloadHandler(browserWindow: BrowserWindow) {
 		const suggestedFilename = popDownloadUrlFilenameSuggestion(item.getURL())
 		if (suggestedFilename) {
 			item.setSaveDialogOptions({
-				defaultPath: suggestedFilename,
+				defaultPath: path.join(getAppConfig('lastDownloadDirectory') ?? app.getPath('downloads'), suggestedFilename),
 			})
 		}
 
+		item.on('updated', () => {
+			const savePath = item.getSavePath()
+			if (savePath) {
+				setAppConfig('lastDownloadDirectory', path.dirname(savePath))
+			}
+		})
+
 		item.once('done', (event, state) => {
 			const pathToFile = item.getSavePath()
-			const { base, dir } = path.parse(pathToFile)
+			const { base } = path.parse(pathToFile)
 			let notification: Notification | undefined
 
 			if (state === 'completed') {
 				notification = new Notification({
 					title: 'Download complete',
-					body: `File '${base}' can be found at '${dir}'.`,
+					body: base,
 				})
 				notification.on('click', () => {
 					shell.showItemInFolder(pathToFile)
 				})
 			} else if (state === 'interrupted') {
 				notification = new Notification({
-					title: 'Download Failed',
+					title: 'Download failed',
 					body: `Something went wrong with the download of '${base}'.`,
 				})
 			}
