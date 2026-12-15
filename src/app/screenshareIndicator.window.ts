@@ -6,8 +6,10 @@
 import type { Display, Rectangle, WebContents } from 'electron'
 import type * as Koffi from 'koffi'
 
-import { BrowserWindow, desktopCapturer, screen } from 'electron'
+import { app, BrowserWindow, desktopCapturer, screen } from 'electron'
+import { readFileSync } from 'node:fs'
 import { release } from 'node:os'
+import { join } from 'node:path'
 import { rcLog } from '../remote-control/log.main.ts'
 import { isMac, isWindows } from './system.utils.ts'
 
@@ -15,6 +17,37 @@ import { isMac, isWindows } from './system.utils.ts'
  * Thickness of the indicator border in pixels (DIP).
  */
 const BORDER_WIDTH = 1
+
+/*
+ * Diagnostics of the border on Windows 11 (§19.209): userData/indicator-debug.json switches the
+ * factors one by one. Without the file the defaults are the normal behaviour.
+ *   exclude      - keep the strips out of the capture (WDA_EXCLUDEFROMCAPTURE)
+ *   clickThrough - let the clicks through (setIgnoreMouseEvents, makes the window layered)
+ *   transparent  - a transparent window painted by its page (Windows only)
+ *   region       - clip the window to the strip with a window region (setShape)
+ *   thickness    - border thickness in DIP
+ * Read on every share, logged with every strip.
+ */
+type IndicatorDebug = { exclude: boolean, clickThrough: boolean, transparent: boolean, region: boolean | null, thickness: number }
+/**
+ *
+ */
+function readIndicatorDebug(): IndicatorDebug {
+	const defaults: IndicatorDebug = { exclude: true, clickThrough: true, transparent: isWindows, region: null, thickness: BORDER_WIDTH }
+	try {
+		const raw = JSON.parse(readFileSync(join(app.getPath('userData'), 'indicator-debug.json'), 'utf8')) as Record<string, unknown>
+		return {
+			exclude: typeof raw.exclude === 'boolean' ? raw.exclude : defaults.exclude,
+			clickThrough: typeof raw.clickThrough === 'boolean' ? raw.clickThrough : defaults.clickThrough,
+			transparent: isWindows && (typeof raw.transparent === 'boolean' ? raw.transparent : defaults.transparent),
+			region: typeof raw.region === 'boolean' ? raw.region : null,
+			thickness: typeof raw.thickness === 'number' && Number.isInteger(raw.thickness) && raw.thickness > 0 && raw.thickness <= 20 ? raw.thickness : defaults.thickness,
+		}
+	} catch {
+		return defaults
+	}
+}
+let indicatorDebug: IndicatorDebug = readIndicatorDebug()
 
 /**
  * Color of the indicator border. The same yellow Chromium draws around a captured window,
@@ -90,8 +123,9 @@ function getAffinityApi(): AffinityApi | null {
  * Drop the layered style, set the affinity, then put the click-through back: the affinity stays.
  *
  * @param window - A border strip, shown
+ * @param clickThrough - Put the click-through back (off only for the diagnostics)
  */
-export function excludeFromCaptureOnWindows(window: BrowserWindow) {
+export function excludeFromCaptureOnWindows(window: BrowserWindow, clickThrough = true) {
 	const api = isWindows ? getAffinityApi() : null
 	if (!api || window.isDestroyed()) {
 		return
@@ -102,7 +136,9 @@ export function excludeFromCaptureOnWindows(window: BrowserWindow) {
 	if (!api.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
 		rcLog('indicator-not-excluded', { error: api.GetLastError(), exStyle: style.toString(16) })
 	}
-	window.setIgnoreMouseEvents(true)
+	if (clickThrough) {
+		window.setIgnoreMouseEvents(true)
+	}
 }
 
 /**
@@ -153,7 +189,7 @@ function settleStripOnWindows(window: BrowserWindow, bounds: Rectangle, transpar
 	const placed = api.SetWindowPos(hwnd, 0, wanted.x, wanted.y, wanted.width, wanted.height, flags)
 	// The region is relative to the window: set again in case the frame change dropped it.
 	// Not for a transparent strip: its page paints only the strip, a region would empty it.
-	if (!transparent) {
+	if (indicatorDebug.region ?? !transparent) {
 		window.setShape([{ x: 0, y: 0, width: bounds.width, height: bounds.height }])
 	}
 
@@ -163,6 +199,7 @@ function settleStripOnWindows(window: BrowserWindow, bounds: Rectangle, transpar
 	rcLog('indicator-strip', {
 		os: release(),
 		transparent,
+		debug: indicatorDebug,
 		wanted,
 		before,
 		after,
@@ -207,7 +244,7 @@ let displayListenersRegistered = false
  */
 function getBorderBounds(display: Display): Rectangle[] {
 	const { x, y, width, height } = display.bounds
-	const thickness = Math.min(BORDER_WIDTH, Math.floor(Math.min(width, height) / 2))
+	const thickness = Math.min(indicatorDebug.thickness, Math.floor(Math.min(width, height) / 2))
 	const innerHeight = Math.max(height - 2 * thickness, 1)
 
 	return [
@@ -232,7 +269,8 @@ function createIndicatorWindow(bounds: Rectangle): BrowserWindow {
 	 * window paintable when it is layered, as with the annotations overlay. Linux keeps opaque strips:
 	 * there a transparent window may turn black, see getBorderBounds.
 	 */
-	const transparentStrip = isWindows
+	const dbg = indicatorDebug
+	const transparentStrip = dbg.transparent
 	const window = new BrowserWindow({
 		...bounds,
 		acceptFirstMouse: false,
@@ -274,15 +312,17 @@ function createIndicatorWindow(bounds: Rectangle): BrowserWindow {
 	// Only for the presenter: kept out of the capture where the OS allows it. On Windows this
 	// alone fails for a layered window, see excludeFromCaptureOnWindows. macOS honours it only
 	// for captures without ScreenCaptureKit, which Chromium uses; Linux has no such thing.
-	window.setContentProtection(true)
+	window.setContentProtection(dbg.exclude)
 	// Should the OS still enforce a minimum size, only the requested strip is painted: by the window
 	// region for an opaque strip; a transparent one paints only that rectangle of its page - on
 	// Windows 11 a region left a layered window without a surface entirely empty (§19.209)
-	if (!isMac && !transparentStrip) {
+	if (!isMac && (dbg.region ?? !transparentStrip)) {
 		window.setShape([{ x: 0, y: 0, width: bounds.width, height: bounds.height }])
 	}
 	// The border is decoration only - every click has to reach whatever is below it
-	window.setIgnoreMouseEvents(true)
+	if (dbg.clickThrough) {
+		window.setIgnoreMouseEvents(true)
+	}
 	// 'screen-saver' is the level that also floats above full-screen applications
 	window.setAlwaysOnTop(true, 'screen-saver')
 	window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -295,7 +335,9 @@ function createIndicatorWindow(bounds: Rectangle): BrowserWindow {
 	// showInactive to never steal the focus from whatever the user is presenting
 	window.once('ready-to-show', () => {
 		window.showInactive()
-		excludeFromCaptureOnWindows(window)
+		if (dbg.exclude) {
+			excludeFromCaptureOnWindows(window, dbg.clickThrough)
+		}
 		settleStripOnWindows(window, bounds, transparentStrip)
 	})
 
@@ -361,6 +403,7 @@ async function renderIndicator() {
 	}
 
 	destroyIndicatorWindows()
+	indicatorDebug = readIndicatorDebug() // the diagnostic switches are re-read on every share
 	indicatorWindows = displays.flatMap(getBorderBounds).map(createIndicatorWindow)
 }
 
