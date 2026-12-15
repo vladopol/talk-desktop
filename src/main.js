@@ -62,9 +62,8 @@ if (isWindows && process.env.NODE_ENV === 'production') {
 	}
 }
 
-// On Windows 11 the shared screen or window is outlined by the system capture border (upstream #2086):
-// the custom border strips of screenshareIndicator.window.ts are not shown there (§19.209).
-// Windows 10 and macOS keep the custom strips.
+// Windows 11: the system capture border (upstream #2086) outlines shared windows, and from 24H2 on also shared
+// screens; older Windows 11 and Windows 10 keep the custom strips for screens (screenshareIndicator.window.ts, §19.209).
 if (isWindows11) {
 	enableWindowsCaptureBorder()
 }

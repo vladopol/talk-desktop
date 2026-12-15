@@ -66,6 +66,11 @@ export const isWindows = os.type() === 'Windows_NT'
 export const isWindows11 = isWindows && Number(os.release().split('.')[2]) >= 22000
 
 /**
+ * Windows build number (22631 = Windows 11 23H2, 26100 = 24H2), 0 elsewhere
+ */
+export const windowsBuild = isWindows ? Number(os.release().split('.')[2]) || 0 : 0
+
+/**
  * Is it Linux with Wayland window communication protocol?
  *
  * @todo is it better than checking for XDG_SESSION_TYPE === 'wayland'?

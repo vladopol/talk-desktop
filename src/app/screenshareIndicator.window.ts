@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { release } from 'node:os'
 import { join } from 'node:path'
 import { rcLog } from '../remote-control/log.main.ts'
-import { isMac, isWindows, isWindows11 } from './system.utils.ts'
+import { isMac, isWindows, windowsBuild } from './system.utils.ts'
 
 /**
  * Thickness of the indicator border in pixels (DIP).
@@ -26,15 +26,15 @@ const BORDER_WIDTH = 1
  *   transparent  - a transparent window painted by its page (Windows only)
  *   region       - clip the window to the strip with a window region (setShape)
  *   thickness    - border thickness in DIP
- *   ownBorder    - show the custom strips also on Windows 11, next to the system capture border
+ *   ownBorder    - true: the custom strips always, false: never, absent: where the system draws no border
  * Read on every share, logged with every strip.
  */
-type IndicatorDebug = { exclude: boolean, clickThrough: boolean, transparent: boolean, region: boolean | null, thickness: number, ownBorder: boolean }
+type IndicatorDebug = { exclude: boolean, clickThrough: boolean, transparent: boolean, region: boolean | null, thickness: number, ownBorder: boolean | null }
 /**
  *
  */
 function readIndicatorDebug(): IndicatorDebug {
-	const defaults: IndicatorDebug = { exclude: true, clickThrough: true, transparent: isWindows, region: null, thickness: BORDER_WIDTH, ownBorder: !isWindows11 }
+	const defaults: IndicatorDebug = { exclude: true, clickThrough: true, transparent: isWindows, region: null, thickness: BORDER_WIDTH, ownBorder: null }
 	try {
 		const raw = JSON.parse(readFileSync(join(app.getPath('userData'), 'indicator-debug.json'), 'utf8')) as Record<string, unknown>
 		return {
@@ -43,7 +43,7 @@ function readIndicatorDebug(): IndicatorDebug {
 			transparent: isWindows && (typeof raw.transparent === 'boolean' ? raw.transparent : defaults.transparent),
 			region: typeof raw.region === 'boolean' ? raw.region : null,
 			thickness: typeof raw.thickness === 'number' && Number.isInteger(raw.thickness) && raw.thickness > 0 && raw.thickness <= 20 ? raw.thickness : defaults.thickness,
-			ownBorder: typeof raw.ownBorder === 'boolean' ? raw.ownBorder : defaults.ownBorder,
+			ownBorder: typeof raw.ownBorder === 'boolean' ? raw.ownBorder : null,
 		}
 	} catch {
 		return defaults
@@ -392,6 +392,17 @@ function destroyIndicatorWindows() {
 }
 
 /**
+ * Does the system outline a shared screen itself? Only Windows 11 24H2+ (build 26100): from there on Chromium
+ * captures screens with Windows.Graphics.Capture (IsWgcEnabledForScreenCapture in desktop_capture_device.cc),
+ * whose border is enabled in main.js. Older Windows capture screens with DXGI, which draws no border.
+ * Shared windows are always captured with Windows.Graphics.Capture on Windows: the system border covers them
+ * there (on Windows 10 it cannot even be turned off), so the custom strips are only for screens.
+ */
+function systemBorderOnScreens(): boolean {
+	return windowsBuild >= 26100
+}
+
+/**
  * Re-create the indicator windows for the currently shared source.
  */
 async function renderIndicator() {
@@ -406,8 +417,7 @@ async function renderIndicator() {
 
 	destroyIndicatorWindows()
 	indicatorDebug = readIndicatorDebug() // the diagnostic switches are re-read on every share
-	if (!indicatorDebug.ownBorder) {
-		// Windows 11: the system capture border outlines the share (enableWindowsCaptureBorder in main.js)
+	if (!(indicatorDebug.ownBorder ?? !systemBorderOnScreens())) {
 		rcLog('indicator-system-border', { os: release(), sourceId, debug: indicatorDebug })
 		return
 	}
