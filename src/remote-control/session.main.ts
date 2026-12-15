@@ -224,6 +224,23 @@ export async function getSourceRectGetter(sourceId: string): Promise<(() => OsRe
 }
 
 /**
+ * A shared window and the windows stacked over it, for the border around it (screenshareIndicator)
+ *
+ * @param sourceId - A "window:" sourceId
+ * @return Get the window's rectangle and its occluders in OS coordinates, or null while the window
+ *   is not on the screen; null instead of a getter when the window cannot be followed on this OS
+ */
+export async function getWindowFrameGetter(sourceId: string): Promise<(() => { rect: OsRect, occluders: OsRect[] } | null) | null> {
+	const source = await resolveSource(sourceId)
+	const sourceInjector = source?.kind === 'window' ? await getInjector() : null
+	// Linux: X11 only (Wayland tells nothing about other windows)
+	if (!source || !sourceInjector || (sourceInjector.os === 'linux' && !sourceInjector.availability().ok)) {
+		return null
+	}
+	return () => sourceInjector.windowFrame(source)
+}
+
+/**
  * Describe the source for the consent window
  *
  * @param source - The source

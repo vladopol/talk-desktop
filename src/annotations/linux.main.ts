@@ -101,7 +101,7 @@ export function canOverlayOnLinux() {
  * @param rect - In X11's physical pixels
  * @return In Electron's DIP
  */
-function physicalToDip(rect: OsRect): OsRect {
+export function physicalToDip(rect: OsRect): OsRect {
 	const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
 	const display = screen.getAllDisplays().find((candidate) => {
 		const { x, y, width, height } = candidate.bounds

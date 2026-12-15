@@ -270,6 +270,25 @@ export class MacInjector implements Injector {
 		return info.onscreen ? 'normal' : 'hidden'
 	}
 
+	windowFrame(source: ControlledSource): { rect: OsRect, occluders: OsRect[] } | null {
+		if (!source.windowId) {
+			return null
+		}
+		const windows = this.onScreenWindows()
+		const index = windows.findIndex((window) => window.id === source.windowId)
+		if (index < 0) {
+			return null
+		}
+		const shared = windows[index]!
+		const occluders = windows.slice(0, index)
+			.filter((window) => window.layer === 0 && window.alpha > 0
+				&& !(window.pid === process.pid && (Math.min(window.bounds.width, window.bounds.height) <= INDICATOR_STRIP_MAX || passThroughWindowIds.has(window.id)))
+				// a sheet of the same application inside the window covers no part of the border
+				&& !(window.pid === shared.pid && containsRect(shared.bounds, window.bounds)))
+			.map((window) => window.bounds)
+		return { rect: shared.bounds, occluders }
+	}
+
 	bringToFront() {
 		// Needs the Accessibility API (AXRaise); left to the pilot to decide on
 	}

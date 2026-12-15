@@ -9,6 +9,7 @@ import type { ControlledSource, HitResult, Injector, KeyTargetResult, LeaveEleva
 import type { NativeKey } from './keymap.ts'
 
 import { clipboard, screen } from 'electron'
+import { passThroughWindowIds } from '../app/passThroughWindows.ts'
 
 /*
  * X11 through the XTest extension. Wayland has no way for a client to inject input other than
@@ -44,7 +45,7 @@ type Bindings = {
 	koffi: typeof Koffi
 	display: Pointer
 	root: number
-	atoms: Record<'clientListStacking' | 'activeWindow' | 'wmPid' | 'wmState' | 'hidden' | 'transientFor', number>
+	atoms: Record<'clientListStacking' | 'activeWindow' | 'wmPid' | 'wmState' | 'hidden' | 'transientFor' | 'frameExtents', number>
 	XFlush: (display: Pointer) => number
 	XSync: (display: Pointer, discard: boolean) => number
 	XFree: (data: Pointer) => number
@@ -114,6 +115,7 @@ function getBindings(): Bindings | null {
 				wmState: atom('_NET_WM_STATE'),
 				hidden: atom('_NET_WM_STATE_HIDDEN'),
 				transientFor: atom('WM_TRANSIENT_FOR'),
+				frameExtents: atom('_NET_FRAME_EXTENTS'),
 			},
 			XFlush: x11.func('int XFlush(void *display)'),
 			XSync: x11.func('int XSync(void *display, bool discard)'),
@@ -240,6 +242,47 @@ export class LinuxInjector implements Injector {
 		}
 		const state = this.windowProperty(native, source.windowId, native.atoms.wmState, ANY_PROPERTY_TYPE)
 		return state.includes(native.atoms.hidden) ? 'hidden' : 'normal'
+	}
+
+	windowFrame(source: ControlledSource): { rect: OsRect, occluders: OsRect[] } | null {
+		const native = getBindings()
+		if (!native || !source.windowId) {
+			return null
+		}
+		const stacking = this.windowProperty(native, native.root, native.atoms.clientListStacking, XA_WINDOW)
+		const index = stacking.indexOf(source.windowId)
+		const shared = index < 0 ? null : this.framedRect(native, source.windowId)
+		if (!shared || this.windowState(source) !== 'normal') {
+			return null
+		}
+		const occluders: OsRect[] = []
+		for (const window of stacking.slice(index + 1)) {
+			const rect = this.windowRect(native, window)
+			if (!rect || this.windowProperty(native, window, native.atoms.wmState, ANY_PROPERTY_TYPE).includes(native.atoms.hidden)) {
+				continue
+			}
+			if (this.windowPid(native, window) === process.pid && (Math.min(rect.width, rect.height) <= INDICATOR_STRIP_MAX || passThroughWindowIds.has(window))) {
+				continue
+			}
+			occluders.push(this.framedRect(native, window, rect)!)
+		}
+		return { rect: shared, occluders }
+	}
+
+	/**
+	 * A window with its title bar and frame, which belong to the window manager (_NET_FRAME_EXTENTS)
+	 *
+	 * @param native - Bindings
+	 * @param window - A managed window
+	 * @param known - Its client rectangle, if known already
+	 */
+	private framedRect(native: Bindings, window: number, known?: OsRect | null): OsRect | null {
+		const rect = known ?? this.windowRect(native, window)
+		if (!rect) {
+			return null
+		}
+		const [left = 0, right = 0, top = 0, bottom = 0] = this.windowProperty(native, window, native.atoms.frameExtents, XA_CARDINAL)
+		return { x: rect.x - left, y: rect.y - top, width: rect.width + left + right, height: rect.height + top + bottom }
 	}
 
 	bringToFront() {

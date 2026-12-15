@@ -39,8 +39,8 @@ function getScreenCaptureSourceId(constraints: MediaStreamConstraints): string |
 	}
 
 	// No sourceId → the entire desktop; "screen:" → a single monitor; "window:" → a single window
-	const sourceId = mandatory.chromeMediaSourceId ?? ENTIRE_DESKTOP_SOURCE_ID
-	return sourceId.startsWith('window:') ? null : sourceId
+	// (outlined by the system on Windows, by Talk on macOS and Linux X11)
+	return mandatory.chromeMediaSourceId ?? ENTIRE_DESKTOP_SOURCE_ID
 }
 
 /**

@@ -70,6 +70,12 @@ export interface Injector {
 	keyTarget(source: ControlledSource): KeyTargetResult
 	/** Whether a shared window is visible, hidden (minimised, another desktop) or closed */
 	windowState(source: ControlledSource): WindowStateResult
+	/**
+	 * A shared window with its title bar, and the windows stacked over it, in OS coordinates, for the
+	 * border around it: the border is drawn only where those leave it uncovered. Talk's own
+	 * click-through windows are left out. null: the window is not on the screen or cannot be resolved.
+	 */
+	windowFrame(source: ControlledSource): { rect: OsRect, occluders: OsRect[] } | null
 	/** Restore and raise the shared window; only works while Talk is the foreground app */
 	bringToFront(source: ControlledSource): void
 	/** Whether the foreground window is elevated, so that neither keys nor clicks into it get through */

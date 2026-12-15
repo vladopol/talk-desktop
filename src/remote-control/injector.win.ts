@@ -329,6 +329,11 @@ export class WindowsInjector implements Injector {
 		native.SetForegroundWindow(source.windowId)
 	}
 
+	windowFrame(): { rect: OsRect, occluders: OsRect[] } | null {
+		// Shared windows are outlined by the system capture border on Windows
+		return null
+	}
+
 	foregroundElevated() {
 		const native = getBindings()
 		const root = native && this.foregroundRoot(native)

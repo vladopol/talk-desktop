@@ -387,10 +387,200 @@ async function resolveIndicatedDisplays(sourceId: string): Promise<Display[]> {
 	return displays
 }
 
+/*
+ * Border around a shared window on macOS and Linux X11 (Windows draws its own, see systemBorderOnScreens).
+ * Four strips around the window, always on top, painted only where no other window covers the shared one:
+ * the border goes under other windows together with the shared window, as the system border of Windows.
+ * Followed by polling the window list (position, size, stacking, minimised, closed).
+ */
+const WINDOW_FRAME_POLL_MS = 50
+let windowFrameTimer: ReturnType<typeof setInterval> | null = null
+let windowFrameStrips: BrowserWindow[] = []
+let windowFrameSignature = ''
+
+type Rect = { x: number, y: number, width: number, height: number }
+
+/**
+ * @param rect - A rectangle
+ * @param cut - Rectangles to take out of it
+ * @return The parts of the rectangle outside all of them
+ */
+function subtractRects(rect: Rect, cut: Rect[]): Rect[] {
+	let parts = [rect]
+	for (const c of cut) {
+		const next: Rect[] = []
+		for (const p of parts) {
+			const x1 = Math.max(p.x, c.x)
+			const y1 = Math.max(p.y, c.y)
+			const x2 = Math.min(p.x + p.width, c.x + c.width)
+			const y2 = Math.min(p.y + p.height, c.y + c.height)
+			if (x1 >= x2 || y1 >= y2) {
+				next.push(p)
+				continue
+			}
+			if (p.y < y1) {
+				next.push({ x: p.x, y: p.y, width: p.width, height: y1 - p.y })
+			}
+			if (y2 < p.y + p.height) {
+				next.push({ x: p.x, y: y2, width: p.width, height: p.y + p.height - y2 })
+			}
+			if (p.x < x1) {
+				next.push({ x: p.x, y: y1, width: x1 - p.x, height: y2 - y1 })
+			}
+			if (x2 < p.x + p.width) {
+				next.push({ x: x2, y: y1, width: p.x + p.width - x2, height: y2 - y1 })
+			}
+		}
+		parts = next
+	}
+	return parts
+}
+
+/**
+ * A strip of the window border: transparent and painted by its page on macOS, opaque and shaped on Linux
+ * (no compositor needed). Hidden until it has something to paint.
+ */
+function createWindowFrameStrip(): BrowserWindow {
+	const window = new BrowserWindow({
+		x: 0,
+		y: 0,
+		width: 1,
+		height: 1,
+		acceptFirstMouse: false,
+		alwaysOnTop: true,
+		backgroundColor: isMac ? '#00000000' : BORDER_COLOR,
+		closable: false,
+		enableLargerThanScreen: true,
+		focusable: false,
+		frame: false,
+		fullscreenable: false,
+		hasShadow: false,
+		maximizable: false,
+		minimizable: false,
+		minHeight: 1,
+		minWidth: 1,
+		movable: false,
+		resizable: false,
+		show: false,
+		skipTaskbar: true,
+		transparent: isMac,
+		type: isMac ? 'panel' : 'normal',
+		webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+	})
+	window.removeMenu()
+	// Outside the shared window, so never in its capture; kept out of screen captures anyway
+	window.setContentProtection(true)
+	window.setIgnoreMouseEvents(true)
+	window.setAlwaysOnTop(true, 'screen-saver')
+	window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+	window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<style>html,body{margin:0;background:transparent;overflow:hidden}'
+		+ `i{position:fixed;background:${BORDER_COLOR}}</style><body></body>`))
+	return window
+}
+
+/**
+ * Place and paint one strip
+ *
+ * @param window - The strip
+ * @param bounds - Its rectangle in DIP
+ * @param visible - Its uncovered parts in DIP
+ */
+function paintWindowFrameStrip(window: BrowserWindow, bounds: Rect, visible: Rect[]) {
+	if (window.isDestroyed()) {
+		return
+	}
+	if (!visible.length) {
+		window.hide()
+		return
+	}
+	const round = (r: Rect) => ({ x: Math.round(r.x), y: Math.round(r.y), width: Math.max(1, Math.round(r.width)), height: Math.max(1, Math.round(r.height)) })
+	const b = round(bounds)
+	window.setBounds(b)
+	const local = visible.map((r) => round({ ...r, x: r.x - bounds.x, y: r.y - bounds.y }))
+	if (isMac) {
+		const html = local.map((r) => `<i style="left:${r.x}px;top:${r.y}px;width:${r.width}px;height:${r.height}px"></i>`).join('')
+		window.webContents.executeJavaScript(`document.body.innerHTML=${JSON.stringify(html)}`).catch(() => {})
+	} else {
+		window.setShape(local)
+	}
+	if (!window.isVisible()) {
+		window.showInactive()
+	}
+}
+
+/**
+ * Stop following a shared window and remove its border
+ */
+function stopWindowFrame() {
+	if (windowFrameTimer) {
+		clearInterval(windowFrameTimer)
+		windowFrameTimer = null
+	}
+	for (const window of windowFrameStrips) {
+		if (!window.isDestroyed()) {
+			window.destroy()
+		}
+	}
+	windowFrameStrips = []
+	windowFrameSignature = ''
+}
+
+/**
+ * Outline a shared window on macOS and Linux X11 and follow it
+ *
+ * @param sourceId - A "window:" sourceId
+ */
+async function startWindowFrame(sourceId: string) {
+	stopWindowFrame()
+	const { getWindowFrameGetter } = await import('../remote-control/session.main.ts')
+	const getFrame = await getWindowFrameGetter(sourceId).catch(() => null)
+	if (!getFrame || indicatedSourceId !== sourceId) {
+		rcLog('indicator-window-frame', { sourceId, followed: !!getFrame })
+		return
+	}
+	const toDip = isMac ? (r: Rect) => r : (await import('../annotations/linux.main.ts')).physicalToDip
+	if (indicatedSourceId !== sourceId) {
+		return
+	}
+	windowFrameStrips = [0, 1, 2, 3].map(createWindowFrameStrip)
+	rcLog('indicator-window-frame', { sourceId, followed: true })
+	const tick = () => {
+		let frame: ReturnType<typeof getFrame> = null
+		try {
+			frame = getFrame()
+		} catch (error) {
+			console.error('[main] Failed to follow the shared window:', error)
+		}
+		const signature = JSON.stringify(frame)
+		if (signature === windowFrameSignature) {
+			return
+		}
+		windowFrameSignature = signature
+		const rect = frame && toDip(frame.rect)
+		const t = indicatorDebug.thickness
+		const strips: Rect[] = rect
+			? [
+					{ x: rect.x - t, y: rect.y - t, width: rect.width + 2 * t, height: t },
+					{ x: rect.x - t, y: rect.y + rect.height, width: rect.width + 2 * t, height: t },
+					{ x: rect.x - t, y: rect.y, width: t, height: rect.height },
+					{ x: rect.x + rect.width, y: rect.y, width: t, height: rect.height },
+				]
+			: []
+		const occluders = frame ? frame.occluders.map(toDip) : []
+		windowFrameStrips.forEach((window, i) => {
+			const strip = strips[i]
+			paintWindowFrameStrip(window, strip ?? { x: 0, y: 0, width: 1, height: 1 }, strip ? subtractRects(strip, occluders) : [])
+		})
+	}
+	tick()
+	windowFrameTimer = setInterval(tick, WINDOW_FRAME_POLL_MS)
+}
+
 /**
  * Destroy all the indicator windows, leaving the shared source as is.
  */
 function destroyIndicatorWindows() {
+	stopWindowFrame()
 	for (const window of indicatorWindows) {
 		// closable: false - the window can only be destroyed
 		window.destroy()
@@ -423,8 +613,9 @@ function systemBorderOnScreens(): boolean {
  */
 async function renderIndicator() {
 	const sourceId = indicatedSourceId
+	const isWindowSource = !!sourceId?.startsWith('window:')
 
-	const displays = sourceId ? await resolveIndicatedDisplays(sourceId) : []
+	const displays = sourceId && !isWindowSource ? await resolveIndicatedDisplays(sourceId) : []
 
 	// The share may have been stopped or replaced while the displays were being resolved
 	if (indicatedSourceId !== sourceId) {
@@ -433,6 +624,13 @@ async function renderIndicator() {
 
 	destroyIndicatorWindows()
 	indicatorDebug = readIndicatorDebug() // the diagnostic switches are re-read on every share
+	if (isWindowSource && sourceId) {
+		// Windows: the system capture border (main.js)
+		if (!isWindows) {
+			await startWindowFrame(sourceId)
+		}
+		return
+	}
 	if (!(indicatorDebug.ownBorder ?? !systemBorderOnScreens())) {
 		rcLog('indicator-system-border', { os: release(), sourceId, debug: indicatorDebug })
 		return
