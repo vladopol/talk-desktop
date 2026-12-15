@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import type { Rectangle } from 'electron'
+import type { Display, Rectangle } from 'electron'
 
 import { BrowserWindow, ipcMain, screen } from 'electron'
 import { getAppConfig } from '../app/AppConfig.ts'
@@ -65,6 +65,12 @@ const BANNER_SLIDE_DURATION = 200
  */
 const windowSizes = new WeakMap<BrowserWindow, { width: number, height: number }>()
 let bannerActionHandler: ((action: BannerAction) => void) | null = null
+/*
+ * The display each window belongs on: the one being shared, so that the presenter sees the request
+ * and the banner where the controller works — not on the display with the cursor, which is usually
+ * the one with Talk while a second display is shared. Kept by id: a display can be re-attached.
+ */
+const windowDisplays = new WeakMap<BrowserWindow, number | null>()
 
 /**
  * Create a small frameless window of the remote control entry point
@@ -114,13 +120,16 @@ function createWindow(mode: 'consent' | 'banner', size: { width: number, height:
 }
 
 /**
- * Center a rectangle of the given size horizontally on the display under the cursor
+ * Center a window horizontally on its display: the shared one if known, otherwise the one under the cursor
  *
  * @param window - The window to place
  * @param top - Whether to place at the top edge instead of the center
  */
-function placeOnCursorDisplay(window: BrowserWindow, top: boolean) {
-	const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+function placeOnDisplay(window: BrowserWindow, top: boolean) {
+	const id = windowDisplays.get(window)
+	const display = (id !== undefined && id !== null && screen.getAllDisplays().find((display) => display.id === id))
+		|| screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+	const { workArea } = display
 	const { width, height } = windowSizes.get(window)!
 	const bounds: Rectangle = {
 		x: Math.round(workArea.x + (workArea.width - width) / 2),
@@ -136,8 +145,9 @@ function placeOnCursorDisplay(window: BrowserWindow, top: boolean) {
  * Declines on its own after LIMITS.CONSENT_TIMEOUT.
  *
  * @param params - What to show
+ * @param display - The shared display, where the window belongs; null — the one under the cursor
  */
-export function showConsentWindow(params: ConsentParams): Promise<ConsentResult> {
+export function showConsentWindow(params: ConsentParams, display: Display | null = null): Promise<ConsentResult> {
 	closeConsentWindow()
 
 	const window = createWindow('consent', { width: 460, height: params.windowMode ? 300 : 240 }, {
@@ -151,7 +161,8 @@ export function showConsentWindow(params: ConsentParams): Promise<ConsentResult>
 		enableDelay: String(LIMITS.CONSENT_ENABLE_DELAY),
 	})
 	consentWindow = window
-	placeOnCursorDisplay(window, false)
+	windowDisplays.set(window, display?.id ?? null)
+	placeOnDisplay(window, false)
 	// Shown with focus: the presenter is about to decide, and the window starts with
 	// "Decline" focused and the buttons disabled for a second
 	onReadyToShow(window, () => window.show())
@@ -207,12 +218,13 @@ export function isConsentWindowOpen() {
 }
 
 /**
- * Show or update the "Controlled by" banner at the top of the screen under the cursor
+ * Show or update the "Controlled by" banner at the top of the shared display (or of the one under the cursor)
  *
  * @param state - What the banner shows
  * @param onAction - Handler of the banner buttons
+ * @param display - The shared display, where the banner belongs; null — the one under the cursor
  */
-export function showBanner(state: BannerState, onAction: (action: BannerAction) => void) {
+export function showBanner(state: BannerState, onAction: (action: BannerAction) => void, display: Display | null = null) {
 	bannerState = state
 	bannerActionHandler = onAction
 	if (bannerWindow && !bannerWindow.isDestroyed()) {
@@ -221,7 +233,8 @@ export function showBanner(state: BannerState, onAction: (action: BannerAction) 
 	}
 	const window = createWindow('banner', { width: 520, height: 44 }, {})
 	bannerWindow = window
-	placeOnCursorDisplay(window, true)
+	windowDisplays.set(window, display?.id ?? null)
+	placeOnDisplay(window, true)
 	window.webContents.once('did-finish-load', () => {
 		if (bannerState) {
 			window.webContents.send('remoteControl:banner', bannerState)
@@ -324,7 +337,7 @@ ipcMain.on('remoteControl:consentResize', (event, height: number) => {
 		return
 	}
 	size.height = newHeight
-	placeOnCursorDisplay(window, false)
+	placeOnDisplay(window, false)
 })
 
 ipcMain.on('remoteControl:bannerResize', (event, width: number) => {

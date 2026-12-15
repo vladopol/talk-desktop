@@ -13,7 +13,7 @@ import type { WebContents } from 'electron'
 import type { ControlledSource, Injector, ModifierState, MouseButton, OsPoint, OsRect } from './injector.types.ts'
 import type { RcClip, RcDeclineReason, RcInputMessage, RcOs, RcPayload, RcRevokeReason, RcSourceKind, RcStateName, RcStateReason } from './protocol.ts'
 
-import { app, clipboard, desktopCapturer, globalShortcut, ipcMain, powerMonitor } from 'electron'
+import { app, clipboard, desktopCapturer, globalShortcut, ipcMain, powerMonitor, screen } from 'electron'
 import { createHash, randomBytes } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { getAppConfig } from '../app/AppConfig.ts'
@@ -154,6 +154,39 @@ async function getCapability(): Promise<{ src: RcSourceKind | null, ok: boolean,
 }
 
 /**
+ * The display of the shared source: the request and the banner belong there, not where the cursor is
+ * (with two displays the presenter usually keeps the cursor by Talk while sharing the other one).
+ * Null for the whole desktop and when the display cannot be told — then the cursor decides.
+ *
+ * @param source - The shared source
+ */
+function displayOfSource(source: ControlledSource): Electron.Display | null {
+	const displays = screen.getAllDisplays()
+	if (source.displayId) {
+		return displays.find((display) => String(display.id) === source.displayId) ?? null
+	}
+	if (source.kind !== 'window' || !injector) {
+		return null
+	}
+	const rect = injector.sourceRect(source)
+	if (!rect) {
+		return null
+	}
+	const center = { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
+	if (isWindows) {
+		// Physical pixels of the virtual desktop → DIP
+		return screen.getDisplayNearestPoint(screen.screenToDipPoint(center))
+	}
+	if (isMac) {
+		// The global display space of CoreGraphics is the DIP space
+		return screen.getDisplayNearestPoint(center)
+	}
+	// Linux: physical pixels; the display whose physical bounds hold the center
+	return displays.find(({ bounds, scaleFactor: k }) => center.x >= bounds.x * k && center.x < (bounds.x + bounds.width) * k
+		&& center.y >= bounds.y * k && center.y < (bounds.y + bounds.height) * k) ?? null
+}
+
+/**
  * Resolve the shared source for control
  *
  * @param sourceId - The sourceId being shared
@@ -271,7 +304,7 @@ async function askConsent(requester: Requester, decline: (why: RcDeclineReason) 
 		clipboard: clipboardAllowed,
 		shortcut,
 		windowMode: source.kind === 'window',
-	})
+	}, displayOfSource(source))
 
 	// Everything may have changed while the window was open
 	if (!result.allow || sharedSourceId !== sourceId || session) {
@@ -434,7 +467,7 @@ function updateBanner(clipboardNote: string | null = null) {
 		} else if (action === 'bring-to-front' && session) {
 			injector!.bringToFront(session.source)
 		}
-	})
+	}, displayOfSource(session.source))
 }
 
 /**
