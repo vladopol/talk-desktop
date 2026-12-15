@@ -7,6 +7,7 @@ import type { Display, Rectangle, WebContents } from 'electron'
 import type * as Koffi from 'koffi'
 
 import { BrowserWindow, desktopCapturer, screen } from 'electron'
+import { release } from 'node:os'
 import { rcLog } from '../remote-control/log.main.ts'
 import { isMac, isWindows } from './system.utils.ts'
 
@@ -31,11 +32,22 @@ const WDA_EXCLUDEFROMCAPTURE = 0x11
 const GWL_EXSTYLE = -20
 const WS_EX_TRANSPARENT = 0x20
 const WS_EX_LAYERED = 0x80000
+const LWA_ALPHA = 0x2
+const SWP_NOZORDER = 0x4
+const SWP_NOACTIVATE = 0x10
+const SWP_FRAMECHANGED = 0x20
+const SWP_NOOWNERZORDER = 0x200
+
+type WinRect = { left: number, top: number, right: number, bottom: number }
 
 type AffinityApi = {
 	SetWindowDisplayAffinity: (hwnd: number, affinity: number) => boolean
+	GetWindowDisplayAffinity: (hwnd: number, affinity: number[]) => boolean
 	GetWindowLongPtrW: (hwnd: number, index: number) => number | bigint
 	SetWindowLongPtrW: (hwnd: number, index: number, value: number) => number | bigint
+	SetLayeredWindowAttributes: (hwnd: number, key: number, alpha: number, flags: number) => boolean
+	GetWindowRect: (hwnd: number, rect: WinRect) => boolean
+	SetWindowPos: (hwnd: number, after: number, x: number, y: number, cx: number, cy: number, flags: number) => boolean
 	GetLastError: () => number
 }
 
@@ -54,10 +66,15 @@ function getAffinityApi(): AffinityApi | null {
 		const koffi = require('koffi') as typeof Koffi
 		const user32 = koffi.load('user32.dll')
 		const kernel32 = koffi.load('kernel32.dll')
+		koffi.struct('SI_RECT', { left: 'int32', top: 'int32', right: 'int32', bottom: 'int32' })
 		affinityApi = {
 			SetWindowDisplayAffinity: user32.func('bool __stdcall SetWindowDisplayAffinity(uintptr_t hwnd, uint32_t affinity)'),
+			GetWindowDisplayAffinity: user32.func('bool __stdcall GetWindowDisplayAffinity(uintptr_t hwnd, _Out_ uint32_t *affinity)'),
 			GetWindowLongPtrW: user32.func('intptr_t __stdcall GetWindowLongPtrW(uintptr_t hwnd, int index)'),
 			SetWindowLongPtrW: user32.func('intptr_t __stdcall SetWindowLongPtrW(uintptr_t hwnd, int index, intptr_t value)'),
+			SetLayeredWindowAttributes: user32.func('bool __stdcall SetLayeredWindowAttributes(uintptr_t hwnd, uint32_t key, uint8_t alpha, uint32_t flags)'),
+			GetWindowRect: user32.func('bool __stdcall GetWindowRect(uintptr_t hwnd, _Out_ SI_RECT *rect)'),
+			SetWindowPos: user32.func('bool __stdcall SetWindowPos(uintptr_t hwnd, uintptr_t after, int x, int y, int cx, int cy, uint32_t flags)'),
 			GetLastError: kernel32.func('uint32_t __stdcall GetLastError()'),
 		}
 	} catch (error) {
@@ -86,6 +103,68 @@ export function excludeFromCaptureOnWindows(window: BrowserWindow) {
 		rcLog('indicator-not-excluded', { error: api.GetLastError(), exStyle: style.toString(16) })
 	}
 	window.setIgnoreMouseEvents(true)
+}
+
+/**
+ * Read the window rectangle in physical pixels, or null
+ *
+ * @param api - Bound user32 functions
+ * @param hwnd - The window
+ */
+function readWindowRect(api: AffinityApi, hwnd: number): WinRect | null {
+	const rect = { left: 0, top: 0, right: 0, bottom: 0 }
+	return api.GetWindowRect(hwnd, rect) ? rect : null
+}
+
+/**
+ * Make a border strip on Windows paint, at its size, after excludeFromCaptureOnWindows.
+ *
+ * setIgnoreMouseEvents puts WS_EX_LAYERED back with a bare SetWindowLong. A window that becomes
+ * layered so is not drawn until SetLayeredWindowAttributes or UpdateLayeredWindow is called:
+ * Windows 10 drew the strips anyway, on Windows 11 the border was gone, and the top strip was a
+ * grey bar of a caption's height (§19.209). So the opacity is set explicitly, the frame is
+ * recomputed for the changed styles, and the strip is put back on its exact rectangle in
+ * physical pixels should Windows have grown it. Logged once per strip: what Windows reported.
+ *
+ * @param window - A border strip, shown and excluded from the capture
+ * @param bounds - Where it was asked to be, in DIP
+ */
+function settleStripOnWindows(window: BrowserWindow, bounds: Rectangle) {
+	const api = isWindows ? getAffinityApi() : null
+	if (!api || window.isDestroyed()) {
+		return
+	}
+	const hwnd = Number(window.getNativeWindowHandle().readBigUInt64LE())
+	const wanted = screen.dipToScreenRect(null, bounds)
+	const exStyle = Number(api.GetWindowLongPtrW(hwnd, GWL_EXSTYLE))
+	const before = readWindowRect(api, hwnd)
+
+	let alphaSet: boolean | null = null
+	let alphaError = 0
+	if (exStyle & WS_EX_LAYERED) {
+		alphaSet = api.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
+		alphaError = alphaSet ? 0 : api.GetLastError()
+	}
+
+	const flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+	const placed = api.SetWindowPos(hwnd, 0, wanted.x, wanted.y, wanted.width, wanted.height, flags)
+	// The region is relative to the window: set again in case the frame change dropped it
+	window.setShape([{ x: 0, y: 0, width: bounds.width, height: bounds.height }])
+
+	const after = readWindowRect(api, hwnd)
+	const affinity = [0]
+	api.GetWindowDisplayAffinity(hwnd, affinity)
+	rcLog('indicator-strip', {
+		os: release(),
+		wanted,
+		before,
+		after,
+		exStyle: exStyle.toString(16),
+		alphaSet,
+		alphaError,
+		placed,
+		affinity: affinity[0].toString(16),
+	})
 }
 
 /**
@@ -194,6 +273,7 @@ function createIndicatorWindow(bounds: Rectangle): BrowserWindow {
 	window.once('ready-to-show', () => {
 		window.showInactive()
 		excludeFromCaptureOnWindows(window)
+		settleStripOnWindows(window, bounds)
 	})
 
 	return window
