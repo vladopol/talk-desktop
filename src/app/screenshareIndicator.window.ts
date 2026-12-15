@@ -26,15 +26,16 @@ const BORDER_WIDTH = 1
  *   transparent  - a transparent window painted by its page (Windows only)
  *   region       - clip the window to the strip with a window region (setShape)
  *   thickness    - border thickness in DIP
+ *   blackout     - instead of leaving the strips out of the capture, paint them black there (WDA_MONITOR)
  *   ownBorder    - true: the custom strips always, false: never, absent: where the system draws no border
  * Read on every share, logged with every strip.
  */
-type IndicatorDebug = { exclude: boolean, clickThrough: boolean, transparent: boolean, region: boolean | null, thickness: number, ownBorder: boolean | null }
+type IndicatorDebug = { exclude: boolean, clickThrough: boolean, transparent: boolean, region: boolean | null, thickness: number, ownBorder: boolean | null, blackout: boolean }
 /**
  *
  */
 function readIndicatorDebug(): IndicatorDebug {
-	const defaults: IndicatorDebug = { exclude: true, clickThrough: true, transparent: isWindows, region: null, thickness: BORDER_WIDTH, ownBorder: null }
+	const defaults: IndicatorDebug = { exclude: true, clickThrough: true, transparent: isWindows, region: null, thickness: BORDER_WIDTH, ownBorder: null, blackout: false }
 	try {
 		const raw = JSON.parse(readFileSync(join(app.getPath('userData'), 'indicator-debug.json'), 'utf8')) as Record<string, unknown>
 		return {
@@ -44,6 +45,7 @@ function readIndicatorDebug(): IndicatorDebug {
 			region: typeof raw.region === 'boolean' ? raw.region : null,
 			thickness: typeof raw.thickness === 'number' && Number.isInteger(raw.thickness) && raw.thickness > 0 && raw.thickness <= 20 ? raw.thickness : defaults.thickness,
 			ownBorder: typeof raw.ownBorder === 'boolean' ? raw.ownBorder : null,
+			blackout: raw.blackout === true,
 		}
 	} catch {
 		return defaults
@@ -64,6 +66,8 @@ const ENTIRE_DESKTOP_SOURCE_ID = 'entire-desktop:0:0'
 
 /** SetWindowDisplayAffinity: shown on the monitor only, left out of every capture (Windows 10 2004+) */
 const WDA_EXCLUDEFROMCAPTURE = 0x11
+/** SetWindowDisplayAffinity: shown on the monitor, painted black in every capture */
+const WDA_MONITOR = 0x1
 const GWL_EXSTYLE = -20
 const WS_EX_TRANSPARENT = 0x20
 const WS_EX_LAYERED = 0x80000
@@ -126,8 +130,9 @@ function getAffinityApi(): AffinityApi | null {
  *
  * @param window - A border strip, shown
  * @param clickThrough - Put the click-through back (off only for the diagnostics)
+ * @param affinity - WDA_EXCLUDEFROMCAPTURE (default) or WDA_MONITOR
  */
-export function excludeFromCaptureOnWindows(window: BrowserWindow, clickThrough = true) {
+export function excludeFromCaptureOnWindows(window: BrowserWindow, clickThrough = true, affinity = WDA_EXCLUDEFROMCAPTURE) {
 	const api = isWindows ? getAffinityApi() : null
 	if (!api || window.isDestroyed()) {
 		return
@@ -135,7 +140,7 @@ export function excludeFromCaptureOnWindows(window: BrowserWindow, clickThrough 
 	const hwnd = Number(window.getNativeWindowHandle().readBigUInt64LE())
 	const style = Number(api.GetWindowLongPtrW(hwnd, GWL_EXSTYLE))
 	api.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & ~(WS_EX_LAYERED | WS_EX_TRANSPARENT))
-	if (!api.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
+	if (!api.SetWindowDisplayAffinity(hwnd, affinity)) {
 		rcLog('indicator-not-excluded', { error: api.GetLastError(), exStyle: style.toString(16) })
 	}
 	if (clickThrough) {
@@ -314,7 +319,7 @@ function createIndicatorWindow(bounds: Rectangle): BrowserWindow {
 	// Only for the presenter: kept out of the capture where the OS allows it. On Windows this
 	// alone fails for a layered window, see excludeFromCaptureOnWindows. macOS honours it only
 	// for captures without ScreenCaptureKit, which Chromium uses; Linux has no such thing.
-	window.setContentProtection(dbg.exclude)
+	window.setContentProtection(dbg.exclude && !dbg.blackout) // blackout: the affinity is set by hand on ready
 	// Should the OS still enforce a minimum size, only the requested strip is painted: by the window
 	// region for an opaque strip; a transparent one paints only that rectangle of its page - on
 	// Windows 11 a region left a layered window without a surface entirely empty (§19.209)
@@ -338,7 +343,7 @@ function createIndicatorWindow(bounds: Rectangle): BrowserWindow {
 	window.once('ready-to-show', () => {
 		window.showInactive()
 		if (dbg.exclude) {
-			excludeFromCaptureOnWindows(window, dbg.clickThrough)
+			excludeFromCaptureOnWindows(window, dbg.clickThrough, dbg.blackout ? WDA_MONITOR : WDA_EXCLUDEFROMCAPTURE)
 		}
 		settleStripOnWindows(window, bounds, transparentStrip)
 	})
