@@ -128,8 +128,9 @@ function readWindowRect(api: AffinityApi, hwnd: number): WinRect | null {
  *
  * @param window - A border strip, shown and excluded from the capture
  * @param bounds - Where it was asked to be, in DIP
+ * @param transparent - Whether the strip is a transparent window painted by its page
  */
-function settleStripOnWindows(window: BrowserWindow, bounds: Rectangle) {
+function settleStripOnWindows(window: BrowserWindow, bounds: Rectangle, transparent: boolean) {
 	const api = isWindows ? getAffinityApi() : null
 	if (!api || window.isDestroyed()) {
 		return
@@ -141,7 +142,9 @@ function settleStripOnWindows(window: BrowserWindow, bounds: Rectangle) {
 
 	let alphaSet: boolean | null = null
 	let alphaError = 0
-	if (exStyle & WS_EX_LAYERED) {
+	// A transparent strip is painted by Chromium through its own surface: a constant alpha would
+	// take that over and leave the window empty
+	if ((exStyle & WS_EX_LAYERED) && !transparent) {
 		alphaSet = api.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
 		alphaError = alphaSet ? 0 : api.GetLastError()
 	}
@@ -156,6 +159,7 @@ function settleStripOnWindows(window: BrowserWindow, bounds: Rectangle) {
 	api.GetWindowDisplayAffinity(hwnd, affinity)
 	rcLog('indicator-strip', {
 		os: release(),
+		transparent,
 		wanted,
 		before,
 		after,
@@ -217,11 +221,20 @@ function getBorderBounds(display: Display): Rectangle[] {
  * @param bounds - Where to place the window
  */
 function createIndicatorWindow(bounds: Rectangle): BrowserWindow {
+	/*
+	 * On Windows the strip is a transparent window painted by its page. An opaque one is drawn by
+	 * Chromium through DirectComposition, without a redirection surface (WS_EX_NOREDIRECTIONBITMAP);
+	 * the click-through makes it layered, and Windows 11 shows nothing of a layered window without
+	 * a surface - the border was gone (logged on 10.0.22631, §19.209). Chromium keeps a transparent
+	 * window paintable when it is layered, as with the annotations overlay. Linux keeps opaque strips:
+	 * there a transparent window may turn black, see getBorderBounds.
+	 */
+	const transparentStrip = isWindows
 	const window = new BrowserWindow({
 		...bounds,
 		acceptFirstMouse: false,
 		alwaysOnTop: true,
-		backgroundColor: BORDER_COLOR,
+		backgroundColor: transparentStrip ? '#00000000' : BORDER_COLOR,
 		closable: false,
 		// macOS otherwise pushes the window into the work area, which would move the border
 		// off the screen edges and under the menu bar and the dock
@@ -244,6 +257,7 @@ function createIndicatorWindow(bounds: Rectangle): BrowserWindow {
 		// imposes a minimum window height of a caption bar (some 30-40 px): the top strip
 		// grew that much into the screen, the bottom one past its edge
 		thickFrame: false,
+		transparent: transparentStrip,
 		// A floating window type that takes no focus and does not show up in the task switcher
 		type: isWindows ? 'toolbar' : isMac ? 'panel' : 'normal',
 		webPreferences: {
@@ -267,13 +281,16 @@ function createIndicatorWindow(bounds: Rectangle): BrowserWindow {
 	// 'screen-saver' is the level that also floats above full-screen applications
 	window.setAlwaysOnTop(true, 'screen-saver')
 	window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-	// The window has no content: the background color is the border
-	window.loadURL('data:text/html;charset=utf-8,')
+	// Opaque strips have no content: the background color is the border. A transparent strip
+	// paints the border with its page.
+	window.loadURL('data:text/html;charset=utf-8,' + (transparentStrip
+		? encodeURIComponent(`<style>html,body{margin:0;width:100%;height:100%;background:${BORDER_COLOR}}</style>`)
+		: ''))
 	// showInactive to never steal the focus from whatever the user is presenting
 	window.once('ready-to-show', () => {
 		window.showInactive()
 		excludeFromCaptureOnWindows(window)
-		settleStripOnWindows(window, bounds)
+		settleStripOnWindows(window, bounds, transparentStrip)
 	})
 
 	return window
