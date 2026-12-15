@@ -19,7 +19,7 @@ import { app, BrowserWindow, ipcMain, screen } from 'electron'
 import { appendFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { getNativeWindowId, passThroughWindowIds } from '../app/passThroughWindows.ts'
-import { excludeFromCaptureOnWindows } from '../app/screenshareIndicator.window.ts'
+import { captureExclusionHidesWindow, excludeFromCaptureOnWindows } from '../app/screenshareIndicator.window.ts'
 import { isMac, isWindows } from '../app/system.utils.ts'
 import { getWindowUrl } from '../app/utils.ts'
 import { getSourceRectGetter } from '../remote-control/session.main.ts'
@@ -106,7 +106,7 @@ function createOverlay(bounds: Rectangle) {
 	})
 	window.removeMenu()
 	// Kept out of the capture from the start, see applyCaptureExclusion
-	window.setContentProtection(!ownDrawing)
+	window.setContentProtection(!ownDrawing && !captureExclusionHidesWindow())
 	window.setIgnoreMouseEvents(true)
 	window.setAlwaysOnTop(true, 'screen-saver')
 	window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -240,8 +240,11 @@ function applyCaptureExclusion() {
 	if (!overlay || overlay.isDestroyed()) {
 		return
 	}
-	overlay.setContentProtection(!ownDrawing)
-	if (!ownDrawing) {
+	// Windows 11 before 24H2 hides an excluded window from the presenter too (§19.209): the strokes of the
+	// viewers are kept in the capture there, as on Linux
+	const exclude = !ownDrawing && !captureExclusionHidesWindow()
+	overlay.setContentProtection(exclude)
+	if (exclude) {
 		// Takes the mouse away, applyPointer gives it back as needed
 		excludeFromCaptureOnWindows(overlay)
 	}

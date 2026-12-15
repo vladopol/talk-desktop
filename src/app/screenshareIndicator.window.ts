@@ -27,15 +27,16 @@ const BORDER_WIDTH = 1
  *   region       - clip the window to the strip with a window region (setShape)
  *   thickness    - border thickness in DIP
  *   blackout     - instead of leaving the strips out of the capture, paint them black there (WDA_MONITOR)
+ *   exclusionHides - override captureExclusionHidesWindow() (Windows 11 before 24H2 by default)
  *   ownBorder    - true: the custom strips always, false: never, absent: where the system draws no border
  * Read on every share, logged with every strip.
  */
-type IndicatorDebug = { exclude: boolean, clickThrough: boolean, transparent: boolean, region: boolean | null, thickness: number, ownBorder: boolean | null, blackout: boolean }
+type IndicatorDebug = { exclude: boolean, clickThrough: boolean, transparent: boolean, region: boolean | null, thickness: number, ownBorder: boolean | null, blackout: boolean, exclusionHides: boolean | null }
 /**
  *
  */
 function readIndicatorDebug(): IndicatorDebug {
-	const defaults: IndicatorDebug = { exclude: true, clickThrough: true, transparent: isWindows, region: null, thickness: BORDER_WIDTH, ownBorder: null, blackout: false }
+	const defaults: IndicatorDebug = { exclude: true, clickThrough: true, transparent: isWindows, region: null, thickness: BORDER_WIDTH, ownBorder: null, blackout: false, exclusionHides: null }
 	try {
 		const raw = JSON.parse(readFileSync(join(app.getPath('userData'), 'indicator-debug.json'), 'utf8')) as Record<string, unknown>
 		return {
@@ -46,6 +47,7 @@ function readIndicatorDebug(): IndicatorDebug {
 			thickness: typeof raw.thickness === 'number' && Number.isInteger(raw.thickness) && raw.thickness > 0 && raw.thickness <= 20 ? raw.thickness : defaults.thickness,
 			ownBorder: typeof raw.ownBorder === 'boolean' ? raw.ownBorder : null,
 			blackout: raw.blackout === true,
+			exclusionHides: typeof raw.exclusionHides === 'boolean' ? raw.exclusionHides : null,
 		}
 	} catch {
 		return defaults
@@ -394,6 +396,15 @@ function destroyIndicatorWindows() {
 		window.destroy()
 	}
 	indicatorWindows = []
+}
+
+/**
+ * Does leaving a window out of the capture hide it from the presenter as well? Seen on Windows 11 23H2 (build
+ * 22631, §19.209): a WDA_EXCLUDEFROMCAPTURE window is not on the screen while a screen is shared, whatever the
+ * window style. Assumed for every Windows 11 before 24H2 (they capture screens with DXGI); diagnostics override.
+ */
+export function captureExclusionHidesWindow(): boolean {
+	return readIndicatorDebug().exclusionHides ?? (windowsBuild >= 22000 && windowsBuild < 26100)
 }
 
 /**
