@@ -61,6 +61,11 @@ export const isMac = os.type() === 'Darwin'
 export const isWindows = os.type() === 'Windows_NT'
 
 /**
+ * Is it Windows 11 (build 22000 or later)? Its capture border can be turned off by the app, and Chromium does so.
+ */
+export const isWindows11 = isWindows && Number(os.release().split('.')[2]) >= 22000
+
+/**
  * Is it Linux with Wayland window communication protocol?
  *
  * @todo is it better than checking for XDG_SESSION_TYPE === 'wayland'?
@@ -91,6 +96,7 @@ export const systemInfo = {
 	isLinux,
 	isMac,
 	isWindows,
+	isWindows11,
 	isWayland,
 	isFlatpak,
 	isSquirrel,

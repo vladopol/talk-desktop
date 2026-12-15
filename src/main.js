@@ -23,7 +23,7 @@ const { setupLaunchAtStartup } = require('./app/launchAtStartup.config.ts')
 const { runMigrations } = require('./app/migration.service.ts')
 const { listNativeWindows, restoreNativeWindow } = require('./app/nativeWindows.ts')
 const { setScreenshareIndicator } = require('./app/screenshareIndicator.window.ts')
-const { systemInfo, isMac, isWindows, isSameExecution, isSquirrel, relaunchApp } = require('./app/system.utils.ts')
+const { systemInfo, isMac, isWindows, isSameExecution, isSquirrel, isWindows11, relaunchApp } = require('./app/system.utils.ts')
 const { applyTheme } = require('./app/theme.config.ts')
 const { buildTitle, onReadyToShow } = require('./app/utils.ts')
 const { enableWebRequestInterceptor, disableWebRequestInterceptor } = require('./app/webRequestInterceptor.js')
@@ -62,11 +62,12 @@ if (isWindows && process.env.NODE_ENV === 'production') {
 	}
 }
 
-// The system capture border of Windows (upstream #2086) stays off: the custom build outlines a
-// shared screen itself (change 7, screenshareIndicator.window.ts). Turn it on only if a share
-// turns out to have no border on Windows 11, see CUSTOM-BUILD.md
-// enableWindowsCaptureBorder()
-void enableWindowsCaptureBorder
+// On Windows 11 the shared screen or window is outlined by the system capture border (upstream #2086):
+// the custom border strips of screenshareIndicator.window.ts are not shown there (§19.209).
+// Windows 10 and macOS keep the custom strips.
+if (isWindows11) {
+	enableWindowsCaptureBorder()
+}
 
 app.userAgentFallback = getUserAgent()
 
