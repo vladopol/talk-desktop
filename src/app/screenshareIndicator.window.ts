@@ -151,8 +151,11 @@ function settleStripOnWindows(window: BrowserWindow, bounds: Rectangle, transpar
 
 	const flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED
 	const placed = api.SetWindowPos(hwnd, 0, wanted.x, wanted.y, wanted.width, wanted.height, flags)
-	// The region is relative to the window: set again in case the frame change dropped it
-	window.setShape([{ x: 0, y: 0, width: bounds.width, height: bounds.height }])
+	// The region is relative to the window: set again in case the frame change dropped it.
+	// Not for a transparent strip: its page paints only the strip, a region would empty it.
+	if (!transparent) {
+		window.setShape([{ x: 0, y: 0, width: bounds.width, height: bounds.height }])
+	}
 
 	const after = readWindowRect(api, hwnd)
 	const affinity = [0]
@@ -272,8 +275,10 @@ function createIndicatorWindow(bounds: Rectangle): BrowserWindow {
 	// alone fails for a layered window, see excludeFromCaptureOnWindows. macOS honours it only
 	// for captures without ScreenCaptureKit, which Chromium uses; Linux has no such thing.
 	window.setContentProtection(true)
-	// Should the OS still enforce a minimum size, only the requested strip is painted
-	if (!isMac) {
+	// Should the OS still enforce a minimum size, only the requested strip is painted: by the window
+	// region for an opaque strip; a transparent one paints only that rectangle of its page - on
+	// Windows 11 a region left a layered window without a surface entirely empty (§19.209)
+	if (!isMac && !transparentStrip) {
 		window.setShape([{ x: 0, y: 0, width: bounds.width, height: bounds.height }])
 	}
 	// The border is decoration only - every click has to reach whatever is below it
@@ -284,7 +289,8 @@ function createIndicatorWindow(bounds: Rectangle): BrowserWindow {
 	// Opaque strips have no content: the background color is the border. A transparent strip
 	// paints the border with its page.
 	window.loadURL('data:text/html;charset=utf-8,' + (transparentStrip
-		? encodeURIComponent(`<style>html,body{margin:0;width:100%;height:100%;background:${BORDER_COLOR}}</style>`)
+		? encodeURIComponent('<style>html,body{margin:0;background:transparent;overflow:hidden}'
+			+ `div{position:fixed;left:0;top:0;width:${bounds.width}px;height:${bounds.height}px;background:${BORDER_COLOR}}</style><div></div>`)
 		: ''))
 	// showInactive to never steal the focus from whatever the user is presenting
 	window.once('ready-to-show', () => {
