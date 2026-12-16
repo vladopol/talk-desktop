@@ -39,8 +39,10 @@ function readIndicatorDebug(): IndicatorDebug {
 	const defaults: IndicatorDebug = { exclude: true, clickThrough: true, transparent: isWindows, region: null, thickness: BORDER_WIDTH, ownBorder: null, blackout: false, exclusionHides: null }
 	try {
 		const raw = JSON.parse(readFileSync(join(app.getPath('userData'), 'indicator-debug.json'), 'utf8')) as Record<string, unknown>
+		const hides = typeof raw.exclusionHides === 'boolean' ? raw.exclusionHides : exclusionHidesByDefault()
 		return {
-			exclude: typeof raw.exclude === 'boolean' ? raw.exclude : defaults.exclude,
+			// Where an excluded window is hidden from the presenter too, the border stays in the capture (§19.209)
+			exclude: typeof raw.exclude === 'boolean' ? raw.exclude : !hides,
 			clickThrough: typeof raw.clickThrough === 'boolean' ? raw.clickThrough : defaults.clickThrough,
 			transparent: isWindows && (typeof raw.transparent === 'boolean' ? raw.transparent : defaults.transparent),
 			region: typeof raw.region === 'boolean' ? raw.region : null,
@@ -50,8 +52,15 @@ function readIndicatorDebug(): IndicatorDebug {
 			exclusionHides: typeof raw.exclusionHides === 'boolean' ? raw.exclusionHides : null,
 		}
 	} catch {
-		return defaults
+		return { ...defaults, exclude: !exclusionHidesByDefault() }
 	}
+}
+
+/**
+ * Windows 11 before 24H2, see captureExclusionHidesWindow
+ */
+function exclusionHidesByDefault() {
+	return windowsBuild >= 22000 && windowsBuild < 26100
 }
 let indicatorDebug: IndicatorDebug = readIndicatorDebug()
 
@@ -590,11 +599,13 @@ function destroyIndicatorWindows() {
 
 /**
  * Does leaving a window out of the capture hide it from the presenter as well? Seen on Windows 11 23H2 (build
- * 22631, §19.209): a WDA_EXCLUDEFROMCAPTURE window is not on the screen while a screen is shared, whatever the
- * window style. Assumed for every Windows 11 before 24H2 (they capture screens with DXGI); diagnostics override.
+ * 22631, §19.209): a window with any display affinity (WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR) is not on the screen
+ * while a screen is shared, whatever the window style. Assumed for every Windows 11 before 24H2 (they capture
+ * screens with DXGI); diagnostics override. There the border of a shared screen (1 px) and the viewers' strokes
+ * stay in the capture: the presenter sees them, and so do the viewers - the owner's choice.
  */
 export function captureExclusionHidesWindow(): boolean {
-	return readIndicatorDebug().exclusionHides ?? (windowsBuild >= 22000 && windowsBuild < 26100)
+	return readIndicatorDebug().exclusionHides ?? exclusionHidesByDefault()
 }
 
 /**
