@@ -10,6 +10,7 @@ const { applyBackForwardNavigation } = require('../app/applyBackForwardNavigatio
 const { applyContextMenu } = require('../app/applyContextMenu.js')
 const { applyDownloadHandler } = require('../app/downloads.ts')
 const { applyExternalLinkHandler } = require('../app/externalLinkHandlers.ts')
+const { applyTitleBarPointer } = require('../app/titleBarPointer.ts')
 const { getScaledWindowMinSize, getScaledWindowSize, applyZoom, buildTitle, getWindowUrl, getTitleBarSymbolColor } = require('../app/utils.ts')
 const { applyWheelZoom } = require('../app/zoom.service.ts')
 const { TITLE_BAR_HEIGHT } = require('../constants.js')
@@ -83,6 +84,9 @@ function createTalkWindow() {
 	applyWheelZoom(window)
 	applyZoom(window)
 	applyBackForwardNavigation(window)
+	if (!getAppConfig('systemTitleBar')) {
+		applyTitleBarPointer(window)
+	}
 
 	setupTray(window)
 

@@ -8,6 +8,7 @@ import { BUILD_CONFIG } from '../../shared/build.config.ts'
 import { setupWebPage } from '../../shared/setupWebPage.js'
 import { setupScreenshareIndicator } from './screensharing/screenshareIndicator.ts'
 import { createTalkDesktopApp } from './TalkDesktop.app.ts'
+import { setupTitleBarPointer } from './titleBarPointer.ts'
 import { setupTitleTooltips } from './titleTooltips.ts'
 
 import '../../shared/assets/styles.css'
@@ -24,6 +25,9 @@ setupScreenshareIndicator()
 if (BUILD_CONFIG.annotations !== false) {
 	setupAnnotationCapture()
 }
+
+// The draggable title bar gets no pointer events on Windows, the main process reports the mouse there
+setupTitleBarPointer()
 
 // Native tooltips of title attributes do not show up on macOS
 setupTitleTooltips()

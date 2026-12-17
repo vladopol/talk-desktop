@@ -234,6 +234,17 @@ const TALK_DESKTOP = {
 	 */
 	onAppConfigChange: (callback) => ipcRenderer.on('app:config:change', callback),
 	/**
+	 * Subscribe to the mouse over the draggable part of the title bar (Windows only, see app/titleBarPointer.ts)
+	 *
+	 * @param {(pointer: import('./app/titleBarPointer.ts').TitleBarPointer) => void} callback - Called with the point in CSS pixels of the page, or null on leave
+	 * @return {() => void} Unsubscribe
+	 */
+	onTitleBarPointer: (callback) => {
+		const handler = (event, pointer) => callback(pointer)
+		ipcRenderer.on('app:titleBarPointer', handler)
+		return () => ipcRenderer.removeListener('app:titleBarPointer', handler)
+	},
+	/**
 	 * Show the application config file in the file manager
 	 */
 	showAppConfigInFolder: () => ipcRenderer.send('app:config:showInFolder'),
