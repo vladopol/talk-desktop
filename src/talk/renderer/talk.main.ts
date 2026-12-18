@@ -26,7 +26,7 @@ if (BUILD_CONFIG.annotations !== false) {
 	setupAnnotationCapture()
 }
 
-// The draggable title bar gets no pointer events on Windows, the main process reports the mouse there
+// The draggable title bar gets no pointer events on Windows and Linux, the main process reports the mouse there
 setupTitleBarPointer()
 
 // Native tooltips of title attributes do not show up on macOS

@@ -8,14 +8,11 @@ import type { BrowserWindow } from 'electron'
 import { screen } from 'electron'
 import { TITLE_BAR_HEIGHT } from '../constants.js'
 
-const WM_NCMOUSEMOVE = 0x00A0
-const WM_NCMOUSELEAVE = 0x02A2
+/** How often the cursor is read over the title bar */
+const POLL_NEAR_MS = 33
 
-/** At most one message per frame: a mouse at 1000 Hz would otherwise flood the IPC */
-const INTERVAL_MS = 16
-
-/** Linux: how often the cursor is read while the window is focused */
-const POLL_MS = 33
+/** How often it is read elsewhere: each wake-up of the process costs more than the reading itself */
+const POLL_FAR_MS = 100
 
 export type TitleBarPointer = { x: number, y: number } | null
 
@@ -23,16 +20,16 @@ export type TitleBarPointer = { x: number, y: number } | null
  * Report the mouse over the draggable part of the title bar to the page.
  * On Windows and Linux a draggable region (-webkit-app-region: drag) is the window frame for Chromium,
  * so the page gets no pointer events there. On macOS it does, nothing to do.
- * - Windows: the window gets WM_NCMOUSEMOVE instead
- * - Linux (checked on X11): no such message, the cursor is read while the window is focused
+ * The cursor is read instead while the window is focused and the page has something in the title bar that
+ * follows the mouse (see talk/renderer/titleBarPointer.ts). WM_NCMOUSEMOVE is no way out on Windows: it goes to
+ * Chromium's child window (Chrome_RenderWidgetHostHWND), which calls its parent directly, past the window
+ * procedure, so BrowserWindow.hookWindowMessage never sees it (build-44).
  *
  * @param window - The window with a custom title bar
  */
 export function applyTitleBarPointer(window: BrowserWindow) {
-	if (process.platform === 'win32') {
-		hookWindows(window)
-	} else if (process.platform === 'linux') {
-		pollLinux(window)
+	if (process.platform === 'win32' || process.platform === 'linux') {
+		pollCursor(window)
 	}
 }
 
@@ -51,95 +48,70 @@ function toPage(window: BrowserWindow, point: { x: number, y: number }): { x: nu
 }
 
 /**
- * Windows: forward WM_NCMOUSEMOVE, at most once per frame
+ * Read the cursor while the window is focused and the page wants it, and send it when it moves over the title bar
  *
  * @param window - The window
  */
-function hookWindows(window: BrowserWindow) {
-	let pending: TitleBarPointer | undefined
+function pollCursor(window: BrowserWindow) {
 	let timer: ReturnType<typeof setTimeout> | undefined
-
-	const flush = () => {
-		timer = undefined
-		if (pending === undefined || window.isDestroyed()) {
-			return
-		}
-		window.webContents.send('app:titleBarPointer', pending)
-		pending = undefined
-	}
-
-	const post = (pointer: TitleBarPointer) => {
-		pending = pointer
-		if (pointer === null) {
-			// Leaving is sent at once: a late leave after a new move would reset the swing
-			clearTimeout(timer)
-			flush()
-			return
-		}
-		timer ??= setTimeout(flush, INTERVAL_MS)
-	}
-
-	window.hookWindowMessage(WM_NCMOUSEMOVE, (_wParam, lParam) => {
-		// The point on the screen in physical pixels: signed x in the low word, signed y in the high word
-		post(toPage(window, screen.screenToDipPoint({ x: lParam.readInt16LE(0), y: lParam.readInt16LE(2) })))
-	})
-
-	window.hookWindowMessage(WM_NCMOUSELEAVE, () => post(null))
-}
-
-/**
- * Linux: read the cursor while the window is focused and send it when it moves over the title bar
- *
- * @param window - The window
- */
-function pollLinux(window: BrowserWindow) {
-	let timer: ReturnType<typeof setInterval> | undefined
 	let last = ''
 	let inside = false
+	let wanted = false
 
-	const tick = () => {
-		if (window.isDestroyed() || window.isMinimized()) {
-			return
+	const leave = () => {
+		if (inside && !window.isDestroyed()) {
+			window.webContents.send('app:titleBarPointer', null)
 		}
+		inside = false
+		last = ''
+	}
+
+	const read = () => {
 		const pointer = toPage(window, screen.getCursorScreenPoint())
 		const { width } = window.getContentBounds()
 		const zoom = window.webContents.getZoomFactor()
-		const over = pointer.x >= 0 && pointer.x < width / zoom && pointer.y >= 0 && pointer.y < TITLE_BAR_HEIGHT
-		if (!over) {
-			if (inside) {
-				inside = false
-				last = ''
-				window.webContents.send('app:titleBarPointer', null)
-			}
-			return
-		}
-		const key = `${Math.round(pointer.x)}:${Math.round(pointer.y)}`
-		if (key === last) {
-			// A still cursor is not a move
+		if (pointer.x < 0 || pointer.x >= width / zoom || pointer.y < 0 || pointer.y >= TITLE_BAR_HEIGHT) {
+			leave()
 			return
 		}
 		inside = true
-		last = key
-		window.webContents.send('app:titleBarPointer', pointer)
-	}
-
-	const start = () => {
-		timer ??= setInterval(tick, POLL_MS)
-	}
-	const stop = () => {
-		clearInterval(timer)
-		timer = undefined
-		if (inside && !window.isDestroyed()) {
-			inside = false
-			last = ''
-			window.webContents.send('app:titleBarPointer', null)
+		const key = `${Math.round(pointer.x)}:${Math.round(pointer.y)}`
+		// A still cursor is not a move
+		if (key !== last) {
+			last = key
+			window.webContents.send('app:titleBarPointer', pointer)
 		}
 	}
 
-	window.on('focus', start)
+	const tick = () => {
+		timer = undefined
+		if (window.isDestroyed()) {
+			return
+		}
+		if (!window.isMinimized()) {
+			read()
+		}
+		timer = setTimeout(tick, inside ? POLL_NEAR_MS : POLL_FAR_MS)
+	}
+
+	const stop = () => {
+		clearTimeout(timer)
+		timer = undefined
+		leave()
+	}
+	const update = () => {
+		if (!window.isDestroyed() && wanted && window.isFocused()) {
+			timer ??= setTimeout(tick, 0)
+		} else {
+			stop()
+		}
+	}
+
+	window.webContents.ipc.on('app:titleBarPointer:wanted', (_event, value: boolean) => {
+		wanted = value === true
+		update()
+	})
+	window.on('focus', update)
 	window.on('blur', stop)
 	window.on('closed', stop)
-	if (window.isFocused()) {
-		start()
-	}
 }
